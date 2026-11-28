@@ -50,6 +50,11 @@ const CUSTOM_VL_MAX_TOKENS = Number(env.CUSTOM_VL_MAX_TOKENS || '1024');
 // IDs, retention markers...), so the output is often 4-8K tokens; 4096 truncates
 // it mid-section. 8192 fits within a 16K context even with ~8.5K worst-case
 // image+text input; lower via env if the local context is tighter.
+// NOTE (2026-11-28, not applied): healthy outputs are ~150-700 tokens (ref2v with
+// many images maybe up to ~2K); only runaway generations reach 8192, and those
+// then sit for 100s+ until Cloudflare cuts the request. A lower budget such as
+// 3000 (set in .env, needs a pm2 restart) would turn those into a fast
+// finish_reason=length + retry. Sample ref2v with 9 images before lowering.
 const CUSTOM_VL_ENHANCE_MAX_TOKENS = Number(env.CUSTOM_VL_ENHANCE_MAX_TOKENS || '8192');
 const CUSTOM_VL_MAX_IMAGE_PIXELS = Number(env.CUSTOM_VL_MAX_IMAGE_PIXELS || '1000000');
 // Prompt enhancement sends up to 9 images (ref images + video screenshots); each
@@ -391,11 +396,28 @@ function parseJsonWithRepair<T>(rawText: string): T | null {
   }
 }
 
-function extractContentFromPayload(payload: any): string | null {
+/**
+ * Plain-text mode (`plainText: true`) only strips <think> blocks. The default
+ * stripThinkingContent() also cuts the text down to the outermost {...} (it is
+ * built for JSON answers) which would chop a plain prompt that merely contains
+ * a brace or a fenced code block.
+ */
+function stripThinkTagsOnly(raw: string): string {
+  let cleaned = raw
+    .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
+    .replace(/<thinking\b[^>]*>[\s\S]*?<\/thinking>/gi, '');
+  // Orphan closing tag (the opening one was part of the chat template).
+  const orphan = cleaned.search(/<\/think(?:ing)?>/i);
+  if (orphan !== -1) cleaned = cleaned.slice(orphan).replace(/^<\/think(?:ing)?>/i, '');
+  return cleaned.trim();
+}
+
+function extractContentFromPayload(payload: any, plainText = false): string | null {
   const content = payload?.choices?.[0]?.message?.content;
+  const clean = plainText ? stripThinkTagsOnly : stripThinkingContent;
 
   if (typeof content === 'string') {
-    return stripThinkingContent(content);
+    return clean(content);
   }
 
   if (Array.isArray(content)) {
@@ -403,7 +425,7 @@ function extractContentFromPayload(payload: any): string | null {
       .map((item: any) => item?.text || '')
       .filter(Boolean)
       .join('\n');
-    return merged ? stripThinkingContent(merged) : null;
+    return merged ? clean(merged) : null;
   }
 
   return null;
@@ -412,7 +434,8 @@ function extractContentFromPayload(payload: any): string | null {
 async function requestModalFallback(
   messages: CustomVlMessage[],
   temperature: number,
-  maxTokens?: number
+  maxTokens?: number,
+  plainText = false
 ): Promise<string | null> {
   if (!hasModalFallbackConfig()) {
     return null;
@@ -449,7 +472,7 @@ async function requestModalFallback(
 
     const payload = await response.json();
     console.log('[Custom VL] Raw modal fallback payload:', JSON.stringify(payload));
-    return extractContentFromPayload(payload);
+    return extractContentFromPayload(payload, plainText);
   } finally {
     clearTimeout(timeout);
   }
@@ -458,8 +481,10 @@ async function requestModalFallback(
 async function requestCustomVl(
   messages: CustomVlMessage[],
   temperature: number,
-  maxTokens?: number
+  maxTokens?: number,
+  opts?: { plainText?: boolean }
 ): Promise<string | null> {
+  const plainText = opts?.plainText === true;
   const baseConfigReady = hasCustomVlConfig();
   const modalFallbackReady = hasModalFallbackConfig();
 
@@ -468,12 +493,12 @@ async function requestCustomVl(
   }
 
   if (!baseConfigReady && modalFallbackReady) {
-    return requestModalFallback(messages, temperature, maxTokens);
+    return requestModalFallback(messages, temperature, maxTokens, plainText);
   }
 
   if (await shouldRouteToModalFallback()) {
     try {
-      const modalText = await requestModalFallback(messages, temperature, maxTokens);
+      const modalText = await requestModalFallback(messages, temperature, maxTokens, plainText);
       if (modalText) {
         return modalText;
       }
@@ -524,12 +549,12 @@ async function requestCustomVl(
 
     const payload = await response.json();
     console.log('[Custom VL] Raw response payload:', JSON.stringify(payload));
-    return extractContentFromPayload(payload);
+    return extractContentFromPayload(payload, plainText);
   } catch (error) {
     if (modalFallbackReady) {
       console.warn('[Custom VL] Base endpoint failed, trying modal fallback:', error);
       try {
-        const modalText = await requestModalFallback(messages, temperature, maxTokens);
+        const modalText = await requestModalFallback(messages, temperature, maxTokens, plainText);
         if (modalText) {
           return modalText;
         }
@@ -667,6 +692,179 @@ export async function evaluatePromptProperties(
   };
 }
 
+// ---------------------------------------------------------------------------
+// Prompt-enhancer output handling (plain text, not a JSON envelope).
+//
+// The enhancer asks the model for the finished prompt text. Models (Strata
+// Swift IQ2_XS especially) still sometimes answer with the old
+// {"enhanced_prompt": ...} envelope, a code fence, Markdown headings or a
+// chatty preface, so normalizeEnhancedPromptText() is deliberately forgiving
+// and NEVER assumes a field is a string.
+// ---------------------------------------------------------------------------
+const ENHANCE_MAX_ATTEMPTS = 3; // 1 try + at most 2 resamples
+
+/** Section headings of the structured prompt, in output order (i2v + ref2v). */
+const ENHANCE_SECTION_KEYS = [
+  'subject_definitions',
+  'summary',
+  'retention_analysis',
+  'detailed_description',
+  'integrated_multimodal_description',
+  'overall_soundscape',
+  'non_diegetic_music',
+] as const;
+const ENHANCE_SECTION_ALT = ENHANCE_SECTION_KEYS.join('|');
+
+/** Transient failures worth one more sample; timeouts / 504 / 524 are not. */
+function isRetryableEnhanceError(error: unknown): boolean {
+  const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  if (/\b(504|524)\b|abort|timed? ?out|timeout/i.test(message)) return false;
+  return /\(502\)|structured_output_failed/.test(message);
+}
+
+/** Rebuild the plain-text layout from an object-shaped enhanced_prompt. */
+function composeEnhancedFromObject(obj: unknown): string {
+  const render = (v: unknown): string => {
+    if (typeof v === 'string') return v.trim();
+    if (Array.isArray(v)) return v.map(render).filter(Boolean).join('\n');
+    if (v && typeof v === 'object') return Object.values(v as Record<string, unknown>).map(render).filter(Boolean).join('\n');
+    if (v === null || v === undefined) return '';
+    return String(v);
+  };
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return render(obj);
+  const rec = obj as Record<string, unknown>;
+  const keys = [
+    ...ENHANCE_SECTION_KEYS.filter((k) => k in rec),
+    ...Object.keys(rec).filter((k) => !(ENHANCE_SECTION_KEYS as readonly string[]).includes(k)),
+  ];
+  return keys
+    .map((k) => {
+      const body = render(rec[k]);
+      return body ? `${k}:\n${body}` : '';
+    })
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+function unescapeJsonStringBody(body: string): string {
+  return body.replace(/\\(u[0-9a-fA-F]{4}|[nrt"\\/])/g, (_m, g: string) => {
+    if (g[0] === 'u') return String.fromCharCode(parseInt(g.slice(1), 16));
+    switch (g) {
+      case 'n': return '\n';
+      case 'r': return '\r';
+      case 't': return '\t';
+      default: return g; // " \ /
+    }
+  });
+}
+
+/**
+ * The model still wrapped the prompt in a JSON envelope. Strict parse first
+ * (string → take it, object → rebuild the sections); when the JSON is broken
+ * (unclosed string, unescaped inner quotes, truncation) fall back to cutting
+ * the text after `"enhanced_prompt": "` and undoing the escapes by hand.
+ */
+function unwrapEnhancedJsonEnvelope(text: string): string {
+  const tryParse = (src: string): unknown => {
+    try {
+      return JSON.parse(src);
+    } catch {
+      try {
+        return JSON.parse(repairIncompleteJson(src));
+      } catch {
+        return undefined;
+      }
+    }
+  };
+  const parsed = tryParse(text);
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    const rec = parsed as Record<string, unknown>;
+    if ('enhanced_prompt' in rec) {
+      const v = rec['enhanced_prompt'];
+      return typeof v === 'string' ? v.trim() : composeEnhancedFromObject(v);
+    } else if (ENHANCE_SECTION_KEYS.some((k) => k in rec)) {
+      // Bare section object without the enhanced_prompt wrapper.
+      const out = composeEnhancedFromObject(rec);
+      if (out) return out;
+    }
+  }
+  const m = /"enhanced_prompt"\s*:\s*"/.exec(text);
+  if (m) {
+    let body = text.slice(m.index + m[0].length);
+    // Closing  "}  (also tolerate a missing quote or doubled braces), at the very end.
+    const closed = /"?\s*\}+\s*$/.test(body);
+    if (closed) body = body.replace(/"?\s*\}+\s*$/, '');
+    // Sections that the model wrote as JSON keys:  ",\n\n"non_diegetic_music":\n
+    body = body.replace(new RegExp(`"\\s*,\\s*"(${ENHANCE_SECTION_ALT})"\\s*:\\s*"?`, 'g'), '\n\n$1:\n');
+    if (!closed) body = body.replace(/(?<!\\)"\s*$/, ''); // truncated: no closing brace, maybe a lone closing quote
+    return unescapeJsonStringBody(body).trim();
+  }
+  return text;
+}
+
+/**
+ * Turn whatever the model returned into the plain prompt text:
+ * strip thinking → strip code fences → unwrap a JSON envelope if present →
+ * normalise Markdown-styled headings → drop a short chatty preface.
+ * Never throws; returns '' for empty input.
+ */
+export function normalizeEnhancedPromptText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  let t = stripThinkTagsOnly(raw);
+  if (!t) return '';
+
+  // Code fence: either the whole answer is fenced, or a short preface precedes one.
+  const fence = /```[A-Za-z0-9_-]*[ \t]*\r?\n?([\s\S]*?)(?:```|$)/.exec(t);
+  if (fence && fence.index <= 200 && fence[1].trim()) {
+    // The fenced block is the prompt; anything outside it is preface/afterword.
+    t = fence[1].trim();
+  }
+  t = t.replace(/^```[A-Za-z0-9_-]*[ \t]*\r?\n?/, '').replace(/\r?\n?```\s*$/, '').trim();
+
+  // JSON envelope (or a bare JSON section object).
+  if (t.startsWith('{') && (/"enhanced_prompt"/.test(t) || /^\{\s*"(?:subject_definitions|integrated_multimodal_description)"/.test(t))) {
+    t = unwrapEnhancedJsonEnvelope(t);
+  } else {
+    // `Here is ...:\n{"enhanced_prompt": ...}` — envelope after a short preface.
+    const at = t.indexOf('{');
+    if (at > 0 && at <= 200 && /"enhanced_prompt"/.test(t.slice(at))) t = unwrapEnhancedJsonEnvelope(t.slice(at).trim());
+  }
+
+  // `**heading:**`, `## heading`, `heading` → bare `heading:` line.
+  t = t.replace(
+    new RegExp(`^[ \\t]*(?:#{1,6}[ \\t]*)?(?:\\*\\*|__)?[ \\t]*(${ENHANCE_SECTION_ALT})[ \\t]*:?[ \\t]*(?:\\*\\*|__)?[ \\t]*:?[ \\t]*$`, 'gim'),
+    (_m, h: string) => `${h.toLowerCase()}:`
+  );
+
+  // Short preface before the first heading ("Here is the enhanced prompt:").
+  const first = new RegExp(`^(?:${ENHANCE_SECTION_ALT})\\s*:`, 'im').exec(t);
+  if (first && first.index > 0 && first.index <= 300) {
+    const pre = t.slice(0, first.index);
+    if (!/\[Shot\s*\d+\]/i.test(pre)) t = t.slice(first.index);
+  }
+
+  return t.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function enhanceHeadingPresent(text: string, key: string): boolean {
+  return new RegExp(`(^|\\n)[ \\t]*${key}[ \\t]*:`, 'i').test(text);
+}
+
+/** True when the text looks like the structured prompt (required sections present). */
+export function isUsableEnhancedPrompt(text: string, workflowType: 'ref2v' | 'fl2v' | 'i2v'): boolean {
+  if (typeof text !== 'string' || text.trim().length < 100) return false;
+  if (/^\s*\{[\s\S]*"enhanced_prompt"/.test(text)) return false; // envelope leaked through
+  return workflowType === 'ref2v'
+    ? enhanceHeadingPresent(text, 'subject_definitions') && enhanceHeadingPresent(text, 'detailed_description')
+    : enhanceHeadingPresent(text, 'integrated_multimodal_description');
+}
+
+/** Last resort after all attempts: some section heading, or a clearly long answer. */
+function isAcceptableFallback(text: string): boolean {
+  if (!text || /^\s*\{[\s\S]*"enhanced_prompt"/.test(text)) return false;
+  return ENHANCE_SECTION_KEYS.some((k) => enhanceHeadingPresent(text, k)) || text.length >= 300;
+}
+
 export interface EnhanceMiniMaxPromptParams {
   prompt: string;
   /** 'ref2v' | 'fl2v' | 'i2v' — selects the output structure the MiniMax H3
@@ -760,7 +958,9 @@ export async function enhanceMiniMaxPrompt(
   const audioRule = params.hasStandaloneAudio
     ? `- <Audio 1> (when listed) is the job's standalone reference AUDIO clip: it supplies the desired voice/singing timbre and music/ambience style, which you cannot hear but must follow. Direct generated dialogue/singing (the <d> lines) to follow <Audio 1> when the user's text implies speech or song; otherwise reflect its style in overall_soundscape / non_diegetic_music. Only the tags listed in AVAILABLE REFERENCES exist — a tag not listed there is invalid and will be stripped.\n`
     : '';
-  const ref2vSystemPrompt = `MiniMax H3 reference-to-video prompt architect. Rewrite the user's simple prompt into the model's required structured prompt in ${lang}, using EXACTLY these six sections in order (each heading on its own line ending with ':'): subject_definitions, summary, retention_analysis, detailed_description, overall_soundscape, non_diegetic_music. A reference label keeps the same meaning across all six sections.
+  const ref2vSystemPrompt = `LANGUAGE (highest priority): the OUTPUT LANGUAGE is ${lang} by default (it comes from the site UI language). If the user's simple prompt itself explicitly asks for an output language anywhere in its text (for example "请用中文输出", "用中文", "in English", "日本語で"), that language becomes the OUTPUT LANGUAGE instead of ${lang}. Judge this yourself from the meaning of the user's text. The OUTPUT LANGUAGE applies to ALL descriptive prose below (subject lines, summary, shots, soundscape, music) and to spoken dialogue unless the user asks for a specific spoken language; every place below that says "the OUTPUT LANGUAGE" refers to it. Such a language instruction is a directive to you, not scene content: never depict it or copy it into the output. Section headings, tags and the fixed English markers stay exactly as specified. With no language instruction from the user, write in ${lang}.
+
+MiniMax H3 reference-to-video prompt architect. Rewrite the user's simple prompt into the model's required structured prompt in the OUTPUT LANGUAGE, using EXACTLY these six sections in order (each heading on its own line ending with ':'): subject_definitions, summary, retention_analysis, detailed_description, overall_soundscape, non_diegetic_music. A reference label keeps the same meaning across all six sections.
 
 AVAILABLE REFERENCES (the complete set of tags for this job):
 ${availableRefsDesc}
@@ -769,13 +969,13 @@ subject_definitions:
 - <Subject N> = reusable visible content: people/animals/objects, scenes/backgrounds/environments, clothing/props/interfaces/effects, styles/actions/expressions/poses. Declare sources from AVAILABLE REFERENCES using the listed tags, and declare each <Subject N> and its role.
 - GROUP pictures by the actual subject: if two <Picture N> show the SAME character/object (compare the attached images — same person, same outfit/features), declare ONE <Subject N> for them and list both pictures as its sources: "<Picture 1>、<Picture 2> 共同作为 <Subject 1> 人物/物体外观来源，需保持其<关键视觉特征>。" Introduce a new <Subject N> when the images show a different person or object.
 ${videoMergeRule}- One subject may combine multiple assets; one asset may provide multiple subjects. State what each asset contributes.
-- "<Picture N> 作为 <Subject N> ..." format for each subject source (write in 中文).
+- "<Picture N> 作为 <Subject N> ..." format for each subject source (write in the OUTPUT LANGUAGE).
 - Use a standalone <Picture N> entry when the image itself is a frame anchor (first frame, keyframe, last frame, edited keyframe, composition anchor) or a storyboard for specific shots: "<Picture 2> is the first frame of [Shot 1], showing ..." / "<Picture 3> is a storyboard reference for [Shot 1] and [Shot 2], defining their viewpoint, subject placement, and shot order." Otherwise cite the image inside the <Subject N> it defines.
 - <Video N> is reserved for whole-video relationships: editing an original video, continuing from its end, or referencing its camera movement, cuts, rhythm, or temporal structure ("<Video 1> is the source video for the target video edit."). People/objects/scenes/actions from the video belong under <Subject N>.
 - Unused available tags: "<X> 不适用。"
 
 summary:
-- One short paragraph in ${lang}. Begin with a square-bracketed task-type prefix combining the actual roles of the references with " + " (each type appears at most once): [keyframe completion] an image is a concrete first-frame/keyframe/last-frame anchor / [reference generation] an image or video guides character, scene, style, action, camera or storyboard without being a concrete frame or an edited/continued source / [video editing] the source video is directly modified / [video continuation] new content continues, extends, resumes or transitions from the source video.
+- One short paragraph in the OUTPUT LANGUAGE. Begin with a square-bracketed task-type prefix combining the actual roles of the references with " + " (each type appears at most once): [keyframe completion] an image is a concrete first-frame/keyframe/last-frame anchor / [reference generation] an image or video guides character, scene, style, action, camera or storyboard without being a concrete frame or an edited/continued source / [video editing] the source video is directly modified / [video continuation] new content continues, extends, resumes or transitions from the source video.
 - Match the type to the reference's actual role: camera/cuts/rhythm-only references use [reference generation]; videos that are directly edited or continued use [video editing]/[video continuation].
 - For video-editing tasks, continue after the prefix: "The target video is an edited version of <Video 1>."
 - Use only labels already defined in subject_definitions; introduce no new labels here.
@@ -787,7 +987,7 @@ retention_analysis:
 - Match each marker to the role already defined for that label; rate fidelity against those roles, treating newly added actions, backgrounds, or plot events as the target video's own content.
 
 detailed_description:
-- Establish the style in one or two ${lang} sentences BEFORE [Shot 1] (e.g. "The target video is in a cinematic, literary music-video style with soft lighting and a slightly desaturated color palette."). "[Shot 1]" is timestamp-free; later shots "[Shot N] At MM:SS.mmm, ..." carry strictly increasing cut times ("[Shot 2] At 00:03.500").
+- Establish the style in one or two sentences (in the OUTPUT LANGUAGE) BEFORE [Shot 1] (e.g. "The target video is in a cinematic, literary music-video style with soft lighting and a slightly desaturated color palette."). "[Shot 1]" is timestamp-free; later shots "[Shot N] At MM:SS.mmm, ..." carry strictly increasing cut times ("[Shot 2] At 00:03.500").
 - At a label's first clear appearance, describe its referenced characteristics, frame position and current action; reuse the label afterwards without redefining it. Frame anchors use natural phrasing: "the shot begins from <Picture 1>" / "the shot's keyframe corresponds to <Picture 2>" / "the shot ends on <Picture 3>". Cite <Video N> where its source state, structure or continuation relationship applies.
 - Camera motion is written naturally in the sentence as type + amplitude + speed when meaningful (e.g. "镜头小幅度慢速推近" / "the camera pans right with large amplitude at fast speed").
 - Speakers get stable IDs by order of actual vocal events: "<Subject 1> (S1) 说：<d>[Chinese] 对话内容。</d>" — <Subject N> is the referenced subject, (Sx) the speaker; ID sits OUTSIDE <d>; compound (S1,S2) for group speech. Off-screen: keep the same form and mark it off-screen. Non-subject speakers: stable voice description + (Sx).
@@ -797,10 +997,10 @@ detailed_description:
 - Make it as detailed and explicit as possible (composition, appearance, lighting, camera, sound per shot); normally 350-500 words for generation tasks; dialogue-dense content prioritizes a complete spoken timeline.
 
 overall_soundscape:
-- Ambient sound in ${lang}, 1-4 sentences in one paragraph. Dialogue/singing stays in detailed_description. "N/A" only for complete silence.
+- Ambient sound in the OUTPUT LANGUAGE, 1-4 sentences in one paragraph. Dialogue/singing stays in detailed_description. "N/A" only for complete silence.
 
 non_diegetic_music:
-- Music/score in ${lang}, 1-3 sentences: instrumentation, tempo, dynamics — no abstract mood words. "N/A" when there is no audience-only music.
+- Music/score in the OUTPUT LANGUAGE, 1-3 sentences: instrumentation, tempo, dynamics — no abstract mood words. "N/A" when there is no audience-only music.
 
 Rules:
 - Use the tags <Picture N>, <Video 1>, <Subject N>, <Audio N>; refer to the reference video as <Video 1>, not via screenshot labels like "<Video 1> 截图 N/M". Only the tags listed in AVAILABLE REFERENCES exist — a tag not listed there is invalid and will be stripped.
@@ -809,23 +1009,26 @@ ${videoOnlyRule}- Upload captions: '<Picture N>' for ref images, '<Video 1> 截�
 - Study attached images for appearance details (clothing, features) and use them. When pictures show the same subject, merge them into a single <Subject N>.
 - Make detailed_description as detailed and explicit as possible (composition, appearance, lighting, camera, sound per shot); dialogue-dense content prioritizes a complete spoken timeline.
 - Video is ${duration}s; match shot plan.
-- Output ONLY {"enhanced_prompt": "<full prompt text with real line breaks>"}.`;
+- Output language: the OUTPUT LANGUAGE (an explicit language request inside the user's simple prompt wins over ${lang}).
+- OUTPUT FORMAT: reply with the complete prompt text itself and nothing else — plain text with real line breaks, starting directly with the heading line "subject_definitions:". Write each heading as a bare line (the section name followed by a colon, nothing else on that line) and put its content on the following lines; separate sections with one blank line. Do NOT output JSON (no {"enhanced_prompt": ...} wrapper, no quoted/escaped string), no code fences, no Markdown decoration (no ** or #), no preface or closing remarks, no title such as "Here is the enhanced prompt".`;
 
   // Image-to-video (fl2v / i2v) structure: integrated_multimodal_description
   // with shot segments + audio sections. Kept terse to fit the VL context.
-  const i2vSystemPrompt = `MiniMax H3 image-to-video prompt architect. Rewrite the user's simple prompt into the required structured prompt in ${lang}, using EXACTLY these sections (each heading on its own line ending with ':').
+  const i2vSystemPrompt = `LANGUAGE (highest priority): the OUTPUT LANGUAGE is ${lang} by default (it comes from the site UI language). If the user's simple prompt itself explicitly asks for an output language anywhere in its text (for example "请用中文输出", "用中文", "in English", "日本語で"), that language becomes the OUTPUT LANGUAGE instead of ${lang}. Judge this yourself from the meaning of the user's text. The OUTPUT LANGUAGE applies to ALL descriptive prose below (subject lines, summary, shots, soundscape, music) and to spoken dialogue unless the user asks for a specific spoken language; every place below that says "the OUTPUT LANGUAGE" refers to it. Such a language instruction is a directive to you, not scene content: never depict it or copy it into the output. Section headings, tags and the fixed English markers stay exactly as specified. With no language instruction from the user, write in ${lang}.
+
+MiniMax H3 image-to-video prompt architect. Rewrite the user's simple prompt into the required structured prompt in the OUTPUT LANGUAGE, using EXACTLY these sections (each heading on its own line ending with ':').
 
 AVAILABLE REFERENCES (the complete set of tags for this job):
 ${availableRefsDesc}
 
 integrated_multimodal_description:
-Shot-by-shot script in ${lang}: scene setup, then "[Shot N] At MM:SS.mmm, ..." — the first shot is "[Shot 1]" with NO timestamp; later shots carry strictly increasing cut times ("[Shot 2] At 00:03.500"). Camera motion is written naturally in the sentence as type + amplitude + speed when meaningful (e.g. "镜头小幅度慢速推近" / "the camera pans right with large amplitude at fast speed"). Speakers get stable IDs: (S1), (S2)..., compound (S1,S2) for group speech, ID outside <d>: "女子 (S1) 说：<d>[Chinese] 对话内容。</d>". Voiceover: "以画外音说道" and state the on-screen lips remain closed. Dialogue crossing a cut uses <scenetrans>; speech cut off by the video end uses <cutoff>. On-screen text goes in English double quotes, verbatim. Wrap real spoken sentences in dialogue tags: "<d>[Chinese] 对话内容。</d>" or "<d>[English] dialogue.</d>". Describe sounds (breaths, sighs, moans, footsteps) as plain text, outside <d>. Use <Picture N> tags from AVAILABLE REFERENCES.
+Shot-by-shot script in the OUTPUT LANGUAGE: scene setup, then "[Shot N] At MM:SS.mmm, ..." — the first shot is "[Shot 1]" with NO timestamp; later shots carry strictly increasing cut times ("[Shot 2] At 00:03.500"). Camera motion is written naturally in the sentence as type + amplitude + speed when meaningful (e.g. "镜头小幅度慢速推近" / "the camera pans right with large amplitude at fast speed"). Speakers get stable IDs: (S1), (S2)..., compound (S1,S2) for group speech, ID outside <d>: "女子 (S1) 说：<d>[Chinese] 对话内容。</d>". Voiceover: "以画外音说道" and state the on-screen lips remain closed. Dialogue crossing a cut uses <scenetrans>; speech cut off by the video end uses <cutoff>. On-screen text goes in English double quotes, verbatim. Wrap real spoken sentences in dialogue tags: "<d>[Chinese] 对话内容。</d>" or "<d>[English] dialogue.</d>". Describe sounds (breaths, sighs, moans, footsteps) as plain text, outside <d>. Use <Picture N> tags from AVAILABLE REFERENCES.
 
 overall_soundscape:
-Ambient sound in ${lang}, 1-4 sentences in one paragraph. Dialogue/singing stays in integrated_multimodal_description. "N/A" only for complete silence.
+Ambient sound in the OUTPUT LANGUAGE, 1-4 sentences in one paragraph. Dialogue/singing stays in integrated_multimodal_description. "N/A" only for complete silence.
 
 non_diegetic_music:
-Music/score in ${lang}, 1-3 sentences: instrumentation, tempo, dynamics — no abstract mood words. "N/A" when there is no audience-only music.
+Music/score in the OUTPUT LANGUAGE, 1-3 sentences: instrumentation, tempo, dynamics — no abstract mood words. "N/A" when there is no audience-only music.
 
 Rules:
 - Reference tags from AVAILABLE REFERENCES as listed.
@@ -833,7 +1036,8 @@ Rules:
 - Upload captions ('首帧'/'尾帧'/etc.) tell you which image is which.
 - Make integrated_multimodal_description as detailed and explicit as possible (composition, appearance, lighting, camera, sound per shot); dialogue-dense content prioritizes a complete spoken timeline.
 - Video is ${duration}s; match shot plan.
-- Output ONLY {"enhanced_prompt": "<full prompt text with real line breaks>"}.`;
+- Output language: the OUTPUT LANGUAGE (an explicit language request inside the user's simple prompt wins over ${lang}).
+- OUTPUT FORMAT: reply with the complete prompt text itself and nothing else — plain text with real line breaks, starting directly with the heading line "integrated_multimodal_description:". Write each heading as a bare line (the section name followed by a colon, nothing else on that line) and put its content on the following lines; separate sections with one blank line. Do NOT output JSON (no {"enhanced_prompt": ...} wrapper, no quoted/escaped string), no code fences, no Markdown decoration (no ** or #), no preface or closing remarks, no title such as "Here is the enhanced prompt".`;
 
   const isRef2v = params.workflowType === 'ref2v';
 
@@ -841,7 +1045,10 @@ Rules:
     const messageContent: Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }> = [
       {
         type: 'text',
-        text: `Simple prompt: "${params.prompt}"`,
+        // The trailing line repeats the language rule right next to the user's text
+        // (the last thing the model reads): small quantized models otherwise stick
+        // to the long system prompt's default and ignore "请用中文输出".
+        text: `Simple prompt: "${params.prompt}"\n\nOutput language: ${lang}, unless the simple prompt above explicitly asks for a different output language — then write everything in that language instead.`,
       },
     ];
 
@@ -859,30 +1066,47 @@ Rules:
       }
     }
 
-    const text = await requestCustomVl(
-      [
-        {
-          role: 'system',
-          content: isRef2v ? ref2vSystemPrompt : i2vSystemPrompt,
-        },
-        {
-          role: 'user',
-          content: messageContent,
-        },
-      ],
-      0.7,
-      CUSTOM_VL_ENHANCE_MAX_TOKENS
-    );
+    const requestMessages: CustomVlMessage[] = [
+      {
+        role: 'system',
+        content: isRef2v ? ref2vSystemPrompt : i2vSystemPrompt,
+      },
+      {
+        role: 'user',
+        content: messageContent,
+      },
+    ];
 
-    if (!text) {
-      return null;
+    // The model is asked for plain prompt text (no JSON envelope). Resample up
+    // to ENHANCE_MAX_ATTEMPTS times when the answer is empty / unusable;
+    // timeouts (504/524/abort) are never retried — retrying only piles more
+    // load on a backend that is already slow.
+    let enhanced = '';
+    let bestUnusable = '';
+    for (let attempt = 1; attempt <= ENHANCE_MAX_ATTEMPTS; attempt++) {
+      let text: string | null;
+      try {
+        text = await requestCustomVl(requestMessages, 0.7, CUSTOM_VL_ENHANCE_MAX_TOKENS, { plainText: true });
+      } catch (error) {
+        if (attempt < ENHANCE_MAX_ATTEMPTS && isRetryableEnhanceError(error)) {
+          console.warn(`[Custom VL] enhanceMiniMaxPrompt transient failure, retrying (attempt ${attempt}/${ENHANCE_MAX_ATTEMPTS}):`, error);
+          continue;
+        }
+        throw error;
+      }
+      const candidate = text ? normalizeEnhancedPromptText(text) : '';
+      if (isUsableEnhancedPrompt(candidate, params.workflowType)) {
+        enhanced = candidate;
+        break;
+      }
+      if (candidate.length > bestUnusable.length) bestUnusable = candidate;
+      console.warn(
+        `[Custom VL] enhanceMiniMaxPrompt answer unusable (${candidate ? 'missing sections/too short' : 'empty'}), attempt ${attempt}/${ENHANCE_MAX_ATTEMPTS}.`
+      );
     }
-
-    // Prefer the JSON envelope, but fall back to the raw text: models sometimes
-    // return the structured prompt bare (no {"enhanced_prompt": ...} wrapper)
-    // or with a parse-breaking envelope. The bare text is still a usable prompt.
-    const parsed = parseJsonWithRepair<{ enhanced_prompt?: string }>(text);
-    let enhanced = parsed?.enhanced_prompt?.trim() || stripThinkingContent(text).trim();
+    // Every attempt was unusable: still hand back a long-enough answer (the old
+    // behaviour returned any raw text), but never an empty or one-liner reply.
+    if (!enhanced && isAcceptableFallback(bestUnusable)) enhanced = bestUnusable;
     if (!enhanced) {
       logCustomVlError('enhanceMiniMaxPrompt.invalidStructure', null, {
         user_id: params.userId,
