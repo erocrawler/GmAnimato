@@ -3,6 +3,7 @@ import { getVideoById, updateVideo } from '$lib/db';
 import { generatePromptRelaySegments } from '$lib/imageRecognition';
 import { toOriginalUrl } from '$lib/serverImageUrl';
 import { jsonServerError } from '$lib/server/safe-error';
+import { normalizeLocale } from '$lib/locale';
 
 export const POST: RequestHandler = async ({ params, request, locals }) => {
   try {
@@ -43,7 +44,7 @@ export const POST: RequestHandler = async ({ params, request, locals }) => {
     const totalFrames = (Number.isInteger(totalFramesRaw) && totalFramesRaw >= 81 && totalFramesRaw <= 177 && (totalFramesRaw - 1) % 4 === 0)
       ? totalFramesRaw
       : 81;
-    const locale = typeof body?.locale === 'string' ? body.locale : 'en';
+    const locale = normalizeLocale(body?.locale);
 
     const imageUrl = toOriginalUrl(video.original_image_url);
     const lastImageUrl = video.last_image_url ? toOriginalUrl(video.last_image_url) : undefined;

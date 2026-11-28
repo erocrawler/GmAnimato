@@ -3,6 +3,7 @@ import { getVideoById } from '$lib/db';
 import { enhanceMiniMaxPrompt } from '$lib/imageRecognition';
 import { collectLabeledReferenceImages, detectReferenceWorkflowType } from '$lib/referenceImages';
 import { jsonServerError } from '$lib/server/safe-error';
+import { normalizeLocale } from '$lib/locale';
 
 /**
  * POST /api/video/[id]/enhance-prompt
@@ -79,7 +80,7 @@ export const POST: RequestHandler = async ({ params, request, locals }) => {
         ? Boolean(video.additional_options?.ref_audio_url)
         : false,
       durationSeconds,
-      locale: String(body.locale ?? ''),
+      locale: normalizeLocale(body.locale),
       userId: video.user_id,
       videoId: video.id,
     });

@@ -2,6 +2,7 @@
   import { onMount, onDestroy } from "svelte";
   import { goto } from "$app/navigation";
   import { _, locale } from "svelte-i18n";
+  import { normalizeLocale } from "$lib/locale";
   import { get } from "svelte/store";
   import { createTagsInput } from "@melt-ui/svelte";
   import { DEFAULT_LORA_PRESETS } from "$lib/loraPresets";
@@ -90,7 +91,7 @@
           prompt,
           workflowType: videoWorkflowType,
           videoDuration: effectiveVideoDuration,
-          locale: get(locale) === "zh" ? "zh" : "en",
+          locale: normalizeLocale(get(locale)),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -708,7 +709,7 @@
       const res = await fetch(`/api/video/${entry.id}/analyze-relay`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ totalFrames: totalRelayFrames, locale: get(locale) }),
+        body: JSON.stringify({ totalFrames: totalRelayFrames, locale: normalizeLocale(get(locale)) }),
       });
       const data = await res.json();
       if (res.ok && data.success) {

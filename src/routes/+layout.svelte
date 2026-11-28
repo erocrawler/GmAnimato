@@ -2,6 +2,7 @@
 	import '../app.css';
 	import NavMenu from '$lib/components/NavMenu.svelte';
 	import { setLocale, waitLocale } from '$lib/i18n';
+	import { isZhLocale } from '$lib/locale';
 	import { locale, _, isLoading } from 'svelte-i18n';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
@@ -10,6 +11,7 @@
 	let { children, data }: { children: any; data: any } = $props();
 	
 	const isAdmin = $derived(data?.user?.roles?.includes('admin') || false);
+	const isChinese = $derived(isZhLocale($locale));
 	let drawerToggle: HTMLInputElement | null = $state(null);
 
 	// Protected routes that require authentication
@@ -60,11 +62,11 @@
 							<svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
 								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 5h12M9 3v2m1.048 9.5A18.022 18.022 0 016.412 9m6.088 9h7M11 21l5-10 5 10M12.751 5C11.783 10.77 8.07 15.61 3 18.129" />
 							</svg>
-							{$locale === 'zh' ? '中文' : 'EN'}
+							{isChinese ? '中文' : 'EN'}
 						</div>
 						<ul class="dropdown-content z-[1] menu p-2 shadow bg-base-100 rounded-box w-32">
-							<li><button onclick={() => switchLanguage('en')} class:active={$locale === 'en'}>English</button></li>
-							<li><button onclick={() => switchLanguage('zh')} class:active={$locale === 'zh'}>中文</button></li>
+							<li><button onclick={() => switchLanguage('en')} class:active={!isChinese}>English</button></li>
+							<li><button onclick={() => switchLanguage('zh')} class:active={isChinese}>中文</button></li>
 						</ul>
 					</div>
 				</div>
@@ -95,8 +97,8 @@
 			<div class="divider"></div>
 			<div class="menu">
 				<li class="menu-title">{$_('language.select')}</li>
-				<li><button onclick={() => switchLanguage('en')} class:active={$locale === 'en'}>English</button></li>
-				<li><button onclick={() => switchLanguage('zh')} class:active={$locale === 'zh'}>中文</button></li>
+				<li><button onclick={() => switchLanguage('en')} class:active={!isChinese}>English</button></li>
+				<li><button onclick={() => switchLanguage('zh')} class:active={isChinese}>中文</button></li>
 			</div>
 		</div>
 	</div>

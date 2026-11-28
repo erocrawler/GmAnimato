@@ -2,6 +2,7 @@ import path from 'path';
 import fs from 'fs';
 import sharp from 'sharp';
 import { env } from '$env/dynamic/private';
+import { isZhLocale } from './locale';
 
 interface CustomVlResponse {
   suggested_prompts: [string, string]; // [normal, dramatic]
@@ -706,7 +707,7 @@ export async function enhanceMiniMaxPrompt(
     return null;
   }
 
-  const lang = params.locale === 'zh' ? '中文' : 'English';
+  const lang = isZhLocale(params.locale) ? '中文' : 'English';
   const duration = params.durationSeconds ?? 5;
 
   // Build the EXACT list of references that exist in this job, so the model
@@ -1294,7 +1295,7 @@ async function generatePromptRelayWithCustomVl(
 
   const durationSecs = (totalFrames / fps).toFixed(1);
   const isFL2V = !!lastImageUrl;
-  const langInstruction = locale && locale.startsWith('zh')
+  const langInstruction = isZhLocale(locale)
     ? 'Write all prompts in Chinese (Simplified).'
     : 'Write all prompts in English.';
 
