@@ -116,12 +116,12 @@
 
 <div class="max-w-7xl mx-auto">
   <div class="mb-8">
-    <div class="flex justify-between items-end mb-4">
+    <div class="flex flex-col lg:flex-row lg:justify-between lg:items-end gap-4 mb-4">
       <div>
         <h1 class="text-4xl font-bold mb-2">{$_('gallery.title')}</h1>
         <p class="text-lg opacity-70">{$_('gallery.subtitle')}</p>
       </div>
-      <div class="flex gap-4 items-center">
+      <div class="flex flex-wrap gap-3 items-center">
         <!-- Short video mode toggle -->
         <button
           class="btn btn-sm {shortMode ? 'btn-primary' : 'btn-ghost'} gap-2"
@@ -152,7 +152,7 @@
         </div>
         
         {#if data.user}
-          <div class="tabs tabs-boxed">
+          <div class="tabs tabs-box">
             <button 
               class="tab" 
               class:tab-active={data.filter === 'all'}

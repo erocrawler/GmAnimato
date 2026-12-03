@@ -54,6 +54,6 @@
 
 <style>
 	.active {
-		background-color: hsl(var(--b3));
+		background-color: var(--color-base-300);
 	}
 </style>

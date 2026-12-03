@@ -1,5 +1,5 @@
 import type { RequestHandler } from '@sveltejs/kit';
-import { updateVideo, getVideoById, getAdminSettings, getLocalJobStats, getWorkflowById, getDefaultWorkflow, claimJobForMigration } from '$lib/db';
+import { updateVideo, getVideoById, getUserById, getAdminSettings, getLocalJobStats, getWorkflowById, getDefaultWorkflow, claimJobForMigration } from '$lib/db';
 import { checkSubmissionGate, checkQueueLimit, gateResponse, userHasAdvancedFeatures } from '$lib/submissionGate';
 import { env } from '$env/dynamic/private';
 import { buildJobWorkflow, getCallbackUrl } from '$lib/jobWorkflow';
@@ -14,6 +14,8 @@ import { maxAllowedDurationSeconds, MAX_DURATION_SECONDS_PAID } from '$lib/media
 import { normalizeLoraPresets } from '$lib/loraPresets';
 import { withUserLock, UserLockTimeoutError, userLockBusyResponse } from '$lib/userLock';
 import { jsonServerError, safeErrorMessage } from '$lib/server/safe-error';
+import { toPublicVideo } from '$lib/publicVideo';
+import { validateVideoEntry, formatValidationErrors } from '$lib/validation';
 
 async function delay(ms: number) {
   return new Promise((res) => setTimeout(res, ms));
@@ -88,19 +90,29 @@ async function runDetachedRevalidation(videoId: string): Promise<void> {
       patch.is_nsfw = result.is_nsfw;
     }
 
+    const effectiveNsfw = result.is_nsfw ?? current.is_nsfw;
+    const effectivePhoto = result.is_photo_realistic ?? current.is_photo_realistic;
+    if (effectiveNsfw === true && effectivePhoto === true) {
+      patch.is_published = false;
+    }
+
     await updateVideo(videoId, patch);
   } catch (error) {
     const revalidationError = safeErrorMessage('[I2V] Detached revalidation failed:', error, '重新校验失败');
-    const latest = await getVideoById(videoId);
-    if (!latest) return;
-    await updateVideo(videoId, {
-      validation_metadata: {
-        ...(latest.validation_metadata || {}),
-        revalidation_status: 'failed',
-        revalidation_completed_at: new Date().toISOString(),
-        revalidation_error: revalidationError,
-      },
-    });
+    try {
+      const latest = await getVideoById(videoId);
+      if (!latest) return;
+      await updateVideo(videoId, {
+        validation_metadata: {
+          ...(latest.validation_metadata || {}),
+          revalidation_status: 'failed',
+          revalidation_completed_at: new Date().toISOString(),
+          revalidation_error: revalidationError,
+        },
+      });
+    } catch (dbErr) {
+      console.error('[I2V] Failed to record detached revalidation error:', dbErr);
+    }
   }
 }
 
@@ -114,14 +126,11 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     const id = body?.id as string | undefined;
     if (!id) return new Response(JSON.stringify({ error: 'missing id' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
 
-    // Everything from reading the video to flipping it to in_queue and submitting
-    // (or resetting to failed) runs under the CALLER's lock: daily credits and the
-    // queue limit are charged to the caller, and retry takes the same key, so a
-    // double-click, parallel drafts or kickoff-vs-retry cannot all pass the checks
-    // against stale reads. Every branch (4xx/5xx early returns, mock, local queue,
-    // RunPod) returns through withUserLock's finally, which releases the lock.
-    // Single-process assumption: see src/lib/userLock.ts.
-    return await withUserLock(locals.user.id, () => kickoffLocked(request, { user: locals.user! }, body, id));
+    // Lock on the video owner's ID (not necessarily an admin caller's ID) so
+    // concurrent owner + admin kickoffs serialize properly.
+    const pre = await getVideoById(id);
+    const lockUserId = pre?.user_id ?? locals.user.id;
+    return await withUserLock(lockUserId, () => kickoffLocked(request, { user: locals.user! }, body, id));
   } catch (err) {
     if (err instanceof UserLockTimeoutError) {
       console.warn(`[I2V] kickoff lock wait timed out for user ${locals.user?.id}`);
@@ -150,12 +159,32 @@ async function kickoffLocked(
     if (existing.status === 'processing' || existing.status === 'in_queue') {
       return new Response(JSON.stringify({ error: 'already processing' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
     }
+    if (existing.status !== 'uploaded' && existing.status !== 'failed') {
+      return new Response(
+        JSON.stringify({ error: `cannot kickoff video in ${existing.status} state`, errorCode: 'invalid_state' }),
+        { status: 409, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
 
     // Extract prompt, tags, workflowId, and optional LoRA weights from request body
     const prompt = body?.prompt;
     const tags = body?.tags;
     const workflowIdFromRequest = body?.workflowId;
     const loraWeights = body?.loraWeights;
+
+    if (prompt !== undefined && typeof prompt !== 'string') {
+      return new Response(JSON.stringify({ error: 'prompt must be a string' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (tags !== undefined && (!Array.isArray(tags) || tags.some((t) => typeof t !== 'string'))) {
+      return new Response(JSON.stringify({ error: 'tags must be an array of strings' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+    }
+    const textValidationErrors = validateVideoEntry({ prompt, tags });
+    if (textValidationErrors.length > 0) {
+      return new Response(JSON.stringify({ error: formatValidationErrors(textValidationErrors) }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
 
     // Defensive: ref2v jobs require a non-empty prompt — the structured prompt
     // is the whole generation driver. Reject empty submissions here so a
@@ -536,11 +565,15 @@ async function kickoffLocked(
       });
     }
 
+    const quotaUser = existing.user_id === locals.user.id
+      ? locals.user
+      : ((await getUserById(existing.user_id)) ?? locals.user);
+
     // Daily quota (credits — cost may be > 1), premium resolution / steps
     // (above THIS workflow's freeSteps) and the relay-frame tier cap. Shared with
     // the retry route so both enforce identical rules.
     const gateRejection = await checkSubmissionGate({
-      quotaUser: locals.user,
+      quotaUser,
       settings,
       quotaCost: workflowQuotaCost,
       resolution,
@@ -585,12 +618,13 @@ async function kickoffLocked(
       console.log(`[Mock I2V] Neither local queue nor RunPod configured, using mock workflow`);
       await updateVideo(id, { ...gatedPayload, status: 'in_queue' });
       const origin = new URL(request.url).origin;
+      const mockCallbackUrl = getCallbackUrl(origin, id);
       (async () => {
         console.log(`[Mock I2V] Starting background job for ${id} at ${origin}`);
         await delay(1500); // simulate work
         try {
-          console.log(`[Mock I2V] Sending webhook for ${id} to ${origin}/api/i2v-webhook/${id}`);
-          const res = await fetch(`${origin}/api/i2v-webhook/${id}`, {
+          console.log(`[Mock I2V] Sending webhook for ${id}`);
+          const res = await fetch(mockCallbackUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ 
@@ -619,7 +653,7 @@ async function kickoffLocked(
     }
 
     // Check per-user tier queue limit (free: 3, paid: 5)
-    const queueRejection = await checkQueueLimit(existing.user_id, locals.user, settings);
+    const queueRejection = await checkQueueLimit(existing.user_id, quotaUser, settings);
     if (queueRejection) {
       return gateResponse(queueRejection);
     }
@@ -713,7 +747,7 @@ async function kickoffLocked(
     }
 
     return new Response(
-      JSON.stringify({ success: true, job_id: jobId, is_local: isLocal, video: finalVideo }), 
+      JSON.stringify({ success: true, is_local: isLocal, video: finalVideo ? toPublicVideo(finalVideo) : finalVideo }), 
       { headers: { 'Content-Type': 'application/json' } }
     );
   } catch (err) {

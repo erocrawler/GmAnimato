@@ -111,7 +111,8 @@ export const PUT: RequestHandler = async ({ params, request, locals }) => {
     }
   }
 
-  return new Response(JSON.stringify({ success: true, user: updated }), {
+  const { password_hash: _passwordHash, ...safeUser } = updated as any;
+  return new Response(JSON.stringify({ success: true, user: safeUser }), {
     headers: { 'Content-Type': 'application/json' },
   });
 };

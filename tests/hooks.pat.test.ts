@@ -77,6 +77,38 @@ describe('hooks: personal access tokens', () => {
     expect(seen.token.prefix).toHaveLength(8);
   });
 
+  it('strips admin role from PAT-authenticated locals.user and blocks canonical/encoded admin paths', async () => {
+    s.addUser('admin1', 'root', ['admin', 'premium']);
+    const adminRaw = (await s.issueToken('admin1')).raw;
+
+    const okRes = await runHandle(makeEvent(`${BASE}/api/quota`, { headers: { authorization: `Bearer ${adminRaw}` } }));
+    expect(okRes.res.status).toBe(200);
+    expect(okRes.seen.user.roles).toEqual(['premium']);
+    expect(okRes.seen.user.roles).not.toContain('admin');
+
+    const dotSeg = await runHandle(makeEvent(`${BASE}/api/quota/../admin/settings`, { headers: { authorization: `Bearer ${adminRaw}` } }));
+    expect(dotSeg.res.status).toBe(403);
+    expect(dotSeg.seen).toBeNull();
+
+    const encodedAdmin = await runHandle(
+      makeEvent(`${BASE}/api/%61dmin/settings`, {
+        headers: { authorization: 'Bearer valid.jwt', accept: 'application/json' },
+      })
+    );
+    expect(encodedAdmin.res.status).toBe(403);
+    expect(encodedAdmin.seen).toBeNull();
+  });
+
+  it('returns 403 JSON for unauthorized /api/admin/* callers expecting JSON', async () => {
+    const res = await runHandle(
+      makeEvent(`${BASE}/api/admin/settings`, {
+        headers: { authorization: 'Bearer valid.jwt', accept: 'application/json' },
+      })
+    );
+    expect(res.res.status).toBe(403);
+    expect((await res.res.json()).error).toContain('Forbidden');
+  });
+
   it('401 JSON for an invalid / expired / revoked token', async () => {
     const bad = await runHandle(makeEvent(`${BASE}/api/quota`, { headers: { authorization: 'Bearer anim_pat_wrong' } }));
     expect(bad.res.status).toBe(401);

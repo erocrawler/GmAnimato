@@ -8,11 +8,13 @@ export const GET: RequestHandler = async ({ locals, url }) => {
     throw error(401, 'Unauthorized');
   }
 
-  const limit = Math.min(parseInt(url.searchParams.get('limit') || '10'), 30);
+  const parsedLimit = parseInt(url.searchParams.get('limit') || '10', 10);
+  const limit = Number.isFinite(parsedLimit) && parsedLimit >= 1 ? Math.min(parsedLimit, 30) : 10;
   const afterId = url.searchParams.get('after') || undefined;
   const aroundId = url.searchParams.get('around') || undefined;
-  const sortBy = (url.searchParams.get('sort') as 'date' | 'likes') || 'date';
-  const filter = url.searchParams.get('filter') || 'all';
+  const rawSort = url.searchParams.get('sort');
+  const sortBy: 'date' | 'likes' = rawSort === 'likes' ? 'likes' : 'date';
+  const filter = url.searchParams.get('filter') === 'liked' ? 'liked' : 'all';
 
   const likedBy = filter === 'liked' ? locals.user.id : undefined;
   const isNsfw = undefined;
@@ -51,8 +53,23 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     throw error(401, 'Unauthorized');
   }
 
-  const body = await request.json();
-  const { lastVideoId, newestSeenId, history } = body;
+  let body: any;
+  try {
+    body = await request.json();
+  } catch {
+    throw error(400, 'Invalid JSON');
+  }
+  const sanitizeId = (v: unknown): string | undefined =>
+    typeof v === 'string' && v.trim().length > 0 && v.length <= 100 ? v.trim() : undefined;
+
+  const lastVideoId = sanitizeId(body?.lastVideoId);
+  const newestSeenId = sanitizeId(body?.newestSeenId);
+  const rawHistory = body?.history;
+  const history = Array.isArray(rawHistory)
+    ? rawHistory
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0 && item.length <= 100)
+        .slice(0, 20)
+    : undefined;
 
   // Merge with existing state
   const existing = await getGalleryState(locals.user.id) || {};
@@ -66,7 +83,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
   };
 
   // Cap history at 20 entries
-  if (newState.history && newState.history.length > 20) {
+  if (Array.isArray(newState.history) && newState.history.length > 20) {
     newState.history = newState.history.slice(0, 20);
   }
 

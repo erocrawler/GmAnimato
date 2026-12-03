@@ -67,6 +67,7 @@ describe('routes do not echo raw exception text', () => {
   });
 
   it('POST /api/video/[id]/like -> 500 with fixed message', async () => {
+    h.video = { id: 'v1', is_published: true, status: 'completed' };
     const body = await expectNoLeak(await likePOST({ params: { id: 'v1' }, locals: { user } } as any), 500);
     expect(body.error).toBe(FIXED);
   });

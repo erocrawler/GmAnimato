@@ -19,6 +19,7 @@ vi.mock('$lib/db', () => ({
 vi.mock('$env/dynamic/private', () => ({ env: { SPONSOR_API_URL: 'http://crawler.test', SPONSOR_API_TOKEN: 't' } }));
 
 import { PUT } from '../src/routes/api/profile/claim-sponsor/+server';
+import { claimSponsorRateLimiter } from '../src/lib/rateLimit';
 
 const user = () => ({ id: 'u1', username: 'alice', email: 'a@x', roles: ['free'], created_at: 'x', updated_at: 'x' });
 
@@ -29,6 +30,7 @@ function put(body: any) {
 
 describe('claim-sponsor PUT', () => {
   beforeEach(() => {
+    claimSponsorRateLimiter.reset();
     h.claims = []; h.updatedUsers = [];
     h.sponsors = [{ fansDomainName: 'bob', fansNickname: 'Bob', fansAvatar: '', schemeName: 'Bronze' }];
     h.settings = {

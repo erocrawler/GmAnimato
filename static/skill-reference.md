@@ -46,13 +46,13 @@ There is no cancel or delete for tokens.
 - WAN-only experiments: `motionScale` 0.5–2.0, `freeLongBlendStrength` 0–1, relay mode (`promptRelaySegments` 1–10 items `{prompt ≤500 chars, frames 9–121}`, total frames 4n+1, 81–121 free / ≤177 advanced). **(unverified outside the UI)**
 - Seed: random 0–999999 chosen by the server (stored in `seed`), cannot be supplied.
 - Credit cost = the workflow's `quota_cost` (see `GET /api/workflows`): i2v/fl2v 1, ref2v 2 today. The check runs after your settings are saved, so a 429 still leaves the draft updated.
-- Returns `{success,job_id,is_local,video}`; `{"success":true,"mock":true}` only when no worker backend is configured.
+- Returns `{success,is_local,video}`; `{"success":true,"mock":true}` only when no worker backend is configured.
 - Concurrency: active (`in_queue`+`processing`) jobs per account ≤ free 3 / advanced 6 (`queue_limit`, 429). Errors carry `errorCode` where available: `empty_prompt`, `quota_none`, `quota_exceeded`, `queue_limit`.
 
 ## 5. Status payload and state machine
 `GET /api/video/{id}/status`:
 - `completed|failed`: `{status, final_video_url, revalidation_status, manual_recognition_*}`.
-- `in_queue|processing`: adds `is_local`, `progress_percentage` (0–100), `progress_details {completed_nodes,total_nodes,current_node,current_node_progress}`; RunPod-run jobs also return `job_status`, `job_data`.
+- `in_queue|processing`: adds `is_local`, `progress_percentage` (0–100), `progress_details {completed_nodes,total_nodes,current_node,current_node_progress}`; RunPod-run jobs also return `job_status`.
 - States: `uploaded` → (kickoff) `in_queue` → `processing` → `completed`/`failed`; cancelled queue entries return to `uploaded`; `processing` for more than 30 min since dequeue is flagged `failed` with `reason:"processing_timeout"` on the next poll; `deleted` hides the video. There is no user-facing cancel endpoint.
 - `final_video_url` is a site-relative `/media/<bucket>/<file>`; prepend `BASE`.
 - Fresh drafts can sit in `uploaded` indefinitely.

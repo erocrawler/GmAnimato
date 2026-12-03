@@ -8,6 +8,24 @@
 export const DEFAULT_NEGATIVE_PROMPT = "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走，阴茎变形，脸部变形，画面转场，rapid mouth movement";
 
 /**
+ * Single-pass template placeholder substitution (`{key}`).
+ * Uses a replacer callback so `$'` / `$&` / `` $` `` in prompts or filenames are
+ * never interpreted by String.prototype.replace, and values containing `{...}`
+ * are never re-expanded by subsequent passes.
+ */
+export function substituteTemplatePlaceholders(
+  template: string,
+  values: Record<string, string | number>
+): string {
+  return template.replace(/\{([a-z0-9_]+)\}/g, (match, key) => {
+    if (!Object.prototype.hasOwnProperty.call(values, key)) return match;
+    const raw = values[key];
+    if (typeof raw === 'number') return String(Math.floor(raw));
+    return JSON.stringify(raw).slice(1, -1);
+  });
+}
+
+/**
  * Round to nearest multiple of 16
  */
 export function roundToMultipleOf16(value: number): number {

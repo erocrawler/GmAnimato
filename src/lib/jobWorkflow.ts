@@ -16,6 +16,7 @@
 
 import { Buffer } from 'node:buffer';
 import { env } from '$env/dynamic/private';
+import { signCallbackUrl } from './webhookAuth';
 import { getWorkflowById, getDefaultWorkflow } from '$lib/db';
 import { buildWorkflow } from '$lib/i2vWorkflow';
 import { buildFL2VWorkflow } from '$lib/fl2vWorkflow';
@@ -28,20 +29,17 @@ import type { AdminSettings, VideoEntry, Workflow } from '$lib/IDatabase';
 const DEFAULT_IMAGE_MIME = 'image/png';
 
 /**
- * Build the webhook callback URL for a video.
+ * Build the signed webhook callback URL for a video.
  *
- * Honors the CALLBACK_BASE_URL env override — useful when the request origin is
- * NOT reachable by the worker (e.g. dev server on localhost + a remote RunPod
- * endpoint, or a worker polling through a tunnel). When unset, falls back to
- * the request origin: the worker demonstrably can reach that origin (it just
- * fetched the task from it), so omitting the callback for loopback addresses
- * (the old behaviour) silently dropped error notifications and left jobs stuck
- * in 'processing' until the timeout.
+ * Honors CALLBACK_BASE_URL first, then ORIGIN (trusted server origin, preventing
+ * Host-header poisoning behind a reverse proxy), falling back to `base` only
+ * when neither is configured.
  */
 export function getCallbackUrl(base: string, videoId: string): string {
-  const override = env.CALLBACK_BASE_URL?.trim();
-  const baseUrl = (override || base).replace(/\/+$/, '');
-  return `${baseUrl}/api/i2v-webhook/${videoId}`;
+  const override = env.CALLBACK_BASE_URL?.trim() || env.ORIGIN?.trim();
+  const rawBase = (override || base).replace(/\/+$/, '');
+  const unsigned = `${rawBase}/api/i2v-webhook/${videoId}`;
+  return signCallbackUrl(unsigned, videoId);
 }
 
 async function fetchImageAsBase64(url: string): Promise<string> {

@@ -2,26 +2,47 @@
   // Bottom action bar: delete, quota badge, retry / generate button.
   import { _ } from "svelte-i18n";
 
-  export let entry: any;
-  export let busy: boolean = false;
-  export let quotaLoading: boolean = true;
-  export let quotaRemaining: number | null = null;
-  export let quotaLimit: number | null = null;
-  export let selectedWorkflowQuotaCost: number = 1;
-  export let promptRelayMode: boolean = false;
-  export let relayFramesValid: boolean = true;
-  export let relaySegmentFramesValid: boolean = true;
-  export let relaySegmentPromptsValid: boolean = true;
-  export let onDelete: () => void = () => {};
-  export let onRetry: () => void = () => {};
-  export let onReopen: () => void = () => {};
-  export let onGenerate: () => void = () => {};
+  interface Props {
+    entry: any;
+    busy?: boolean;
+    quotaLoading?: boolean;
+    quotaRemaining?: number | null;
+    quotaLimit?: number | null;
+    selectedWorkflowQuotaCost?: number;
+    promptRelayMode?: boolean;
+    relayFramesValid?: boolean;
+    relaySegmentFramesValid?: boolean;
+    relaySegmentPromptsValid?: boolean;
+    onDelete?: () => void;
+    onRetry?: () => void;
+    onReopen?: () => void;
+    onGenerate?: () => void;
+    onOpenSponsorModal?: () => void;
+  }
+
+  let {
+    entry,
+    busy = false,
+    quotaLoading = true,
+    quotaRemaining = null,
+    quotaLimit = null,
+    selectedWorkflowQuotaCost = 1,
+    promptRelayMode = false,
+    relayFramesValid = true,
+    relaySegmentFramesValid = true,
+    relaySegmentPromptsValid = true,
+    onDelete = () => {},
+    onRetry = () => {},
+    onReopen = () => {},
+    onGenerate = () => {},
+    onOpenSponsorModal,
+  }: Props = $props();
 </script>
 
 <div class="card-actions justify-between mt-4">
   <button
     class="btn btn-error btn-outline"
-    on:click={onDelete}
+    onclick={onDelete}
     disabled={entry.status === "processing" ||
       entry.status === "in_queue"}
   >
@@ -66,10 +87,19 @@
             {$_("review.quotaCostAction", { values: { cost: selectedWorkflowQuotaCost } })}
           </span>
         {/if}
+        {#if quotaRemaining < selectedWorkflowQuotaCost && onOpenSponsorModal}
+          <button
+            type="button"
+            class="btn btn-outline btn-primary btn-sm"
+            onclick={onOpenSponsorModal}
+          >
+            {$_("review.quotaLimit.sponsorButton")}
+          </button>
+        {/if}
       {/if}
     {/if}
     {#if entry.status === "failed"}
-      <button class="btn btn-outline btn-lg" on:click={onReopen} disabled={busy}>
+      <button class="btn btn-outline btn-lg" onclick={onReopen} disabled={busy}>
         <svg
           xmlns="http://www.w3.org/2000/svg"
           class="h-5 w-5"
@@ -86,7 +116,7 @@
         </svg>
         {$_("review.backToEdit")}
       </button>
-      <button class="btn btn-warning btn-lg" on:click={onRetry} disabled={busy}>
+      <button class="btn btn-warning btn-lg" onclick={onRetry} disabled={busy}>
         <svg
           xmlns="http://www.w3.org/2000/svg"
           class="h-5 w-5"
@@ -148,7 +178,7 @@
       {/if}
       <button
         class="btn btn-primary btn-lg"
-        on:click={onGenerate}
+        onclick={onGenerate}
         disabled={busy ||
           entry.status === "processing" ||
           entry.status === "in_queue" ||

@@ -4,7 +4,7 @@ import probe from 'probe-image-size';
 import type { LoraPreset } from './loraPresets';
 import type { Workflow } from './IDatabase';
 import { normalizeLoraPresets } from './loraPresets';
-import { findNode, getNodeInputs, calculateVideoDimensions, add720pUpscaleNodes, addMotionScaleNode, addFreeLongNode, addPromptRelayNodes, addSageAttentionNodes, DEFAULT_NEGATIVE_PROMPT, type PromptRelaySegment } from './workflowUtils';
+import { findNode, getNodeInputs, calculateVideoDimensions, add720pUpscaleNodes, addMotionScaleNode, addFreeLongNode, addPromptRelayNodes, addSageAttentionNodes, substituteTemplatePlaceholders, DEFAULT_NEGATIVE_PROMPT, type PromptRelaySegment } from './workflowUtils';
 
 interface WorkflowParams {
   image_name: string;
@@ -30,13 +30,14 @@ export async function buildWorkflow(params: WorkflowParams): Promise<object> {
   const resolvedTemplatePath = params.workflow?.templatePath || path.resolve('data/api_template.json.tmpl');
   let template = await fs.readFile(resolvedTemplatePath, 'utf-8');
 
-  // Sanitize and replace placeholders using JSON.stringify to properly escape values
-  // slice(1, -1) removes the outer quotes that JSON.stringify adds
-  template = template.replace(/{image_name}/g, JSON.stringify(params.image_name).slice(1, -1));
-  template = template.replace(/{image_url}/g, JSON.stringify(params.image_url).slice(1, -1));
-  template = template.replace(/{input_prompt}/g, JSON.stringify(params.input_prompt).slice(1, -1));
-  template = template.replace(/{negative_prompt}/g, JSON.stringify(DEFAULT_NEGATIVE_PROMPT).slice(1, -1));
-  template = template.replace(/{seed}/g, String(Math.floor(params.seed))); // Ensure seed is a valid integer
+  // Single-pass safe placeholder substitution (immune to $'/$& patterns and cross-expansion)
+  template = substituteTemplatePlaceholders(template, {
+    image_name: params.image_name,
+    image_url: params.image_url,
+    input_prompt: params.input_prompt,
+    negative_prompt: DEFAULT_NEGATIVE_PROMPT,
+    seed: Math.floor(params.seed),
+  });
 
   const workflow = JSON.parse(template);
   

@@ -4,6 +4,7 @@ import { annotateImage } from '$lib/imageRecognition';
 import { validateVideoEntry, formatValidationErrors } from '$lib/validation';
 import { toOriginalUrl } from '$lib/serverImageUrl';
 import { collectLabeledReferenceImages } from '$lib/referenceImages';
+import { aiActionRateLimiter } from '$lib/rateLimit';
 import { env } from '$env/dynamic/private';
 
 const CUSTOM_VL_TIMEOUT_MS = Number(env.CUSTOM_VL_TIMEOUT_MS || '60000');
@@ -50,6 +51,14 @@ export const POST: RequestHandler = async ({ params, locals }) => {
       return new Response(JSON.stringify({ error: 'authentication required' }), {
         status: 401,
         headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    const limit = aiActionRateLimiter.consume(locals.user.id);
+    if (!limit.allowed) {
+      return new Response(JSON.stringify({ error: 'Too many requests, try again later' }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json', 'Retry-After': String(limit.retryAfterSeconds) },
       });
     }
 

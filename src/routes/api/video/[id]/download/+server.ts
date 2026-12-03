@@ -188,7 +188,8 @@ export const GET: RequestHandler = async ({ params, locals, url }) => {
   }
 
   const isOwner = locals.user && video.user_id === locals.user.id;
-  if (!isOwner && !video.is_published) {
+  const isAdmin = locals.user?.roles?.includes('admin');
+  if (!isOwner && !isAdmin && !video.is_published) {
     return new Response(JSON.stringify({ error: 'Forbidden' }), {
       status: 403,
       headers: { 'Content-Type': 'application/json' },
@@ -235,7 +236,7 @@ export const GET: RequestHandler = async ({ params, locals, url }) => {
     stat = await fs.stat(filePath);
   } catch (err) {
     releaseRead();
-    return jsonError(500, String(err));
+    return jsonServerError('[download] stat failed:', err);
   }
   const mimeType = format === 'gif' ? 'image/gif' : 'image/webp';
   const qualitySuffix = format === 'gif' && gifQuality === 'small' ? '-small' : '';

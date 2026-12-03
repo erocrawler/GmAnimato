@@ -300,14 +300,23 @@ export class PostgresDatabase implements IDatabase {
   async getPublishedVideos(options?: import('./IDatabase').GetPublishedVideosOptions): Promise<import('./IDatabase').PaginatedVideos> {
     const { page = 1, pageSize = 12, likedBy, currentUserId, excludeId, status, isNsfw, sortBy = 'date', afterValue, startAtId } = options || {};
     const skip = (page - 1) * pageSize;
-    const baseWhere: any = { isPublished: true, status: { not: 'deleted' } };
+    const baseWhere: any = {
+      isPublished: true,
+      status: 'completed',
+      NOT: { AND: [{ isNsfw: true }, { isPhotoRealistic: true }] },
+    };
     let where: any = { ...baseWhere };
     const cursorId = afterValue || startAtId;
     const useCursor = Boolean(cursorId);
 
     if (cursorId) {
-      const cursorVideo = await this.prisma.video.findUnique({
-        where: { id: cursorId },
+      const cursorVideo = await this.prisma.video.findFirst({
+        where: {
+          id: cursorId,
+          isPublished: true,
+          status: 'completed',
+          NOT: { AND: [{ isNsfw: true }, { isPhotoRealistic: true }] },
+        },
         select: { processingStartedAt: true, createdAt: true, likesCountCache: true },
       });
       if (cursorVideo) {

@@ -4,6 +4,7 @@ import { generatePromptRelaySegments } from '$lib/imageRecognition';
 import { toOriginalUrl } from '$lib/serverImageUrl';
 import { jsonServerError } from '$lib/server/safe-error';
 import { normalizeLocale } from '$lib/locale';
+import { aiActionRateLimiter } from '$lib/rateLimit';
 
 export const POST: RequestHandler = async ({ params, request, locals }) => {
   try {
@@ -11,6 +12,14 @@ export const POST: RequestHandler = async ({ params, request, locals }) => {
       return new Response(JSON.stringify({ error: 'authentication required' }), {
         status: 401,
         headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    const limit = aiActionRateLimiter.consume(locals.user.id);
+    if (!limit.allowed) {
+      return new Response(JSON.stringify({ error: 'Too many requests, try again later' }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json', 'Retry-After': String(limit.retryAfterSeconds) },
       });
     }
 

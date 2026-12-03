@@ -6,7 +6,7 @@
 	import { locale, _, isLoading } from 'svelte-i18n';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
-	import { onMount } from 'svelte';
+	import { browser } from '$app/environment';
 	
 	let { children, data }: { children: any; data: any } = $props();
 	
@@ -17,8 +17,8 @@
 	// Protected routes that require authentication
 	const protectedRoutes = ['/new', '/videos', '/profile'];
 
-	onMount(() => {
-		// Guard protected routes on client-side navigation
+	$effect(() => {
+		if (!browser) return;
 		if (protectedRoutes.some((route) => $page.url.pathname.startsWith(route)) && !data?.user) {
 			goto('/login');
 		}
@@ -26,6 +26,10 @@
 	
 	function switchLanguage(lang: string) {
 		setLocale(lang);
+		if (drawerToggle) drawerToggle.checked = false;
+		if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+			document.activeElement.blur();
+		}
 	}
 </script>
 

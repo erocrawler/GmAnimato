@@ -182,7 +182,6 @@ async function retryLocked(
         return new Response(JSON.stringify({ 
           success: true, 
           message: 'Failed local job submitted to RunPod',
-          job_id: newJob.id,
           status: 'in_queue',
           is_local: false
         }), { 
@@ -224,7 +223,6 @@ async function retryLocked(
           return new Response(JSON.stringify({ 
             success: true, 
             message: 'Original job not found, submitted as new job',
-            job_id: newJob.id,
             status: 'in_queue'
           }), { 
             headers: { 'Content-Type': 'application/json' } 
@@ -251,7 +249,6 @@ async function retryLocked(
         return new Response(JSON.stringify({ 
           success: true, 
           message: `Job is still ${internalStatus}, updated video status`, 
-          job_id: video.job_id,
           status: internalStatus
         }), { 
           headers: { 'Content-Type': 'application/json' } 
@@ -264,7 +261,6 @@ async function retryLocked(
         return new Response(JSON.stringify({ 
           success: true, 
           message: 'Job is already completed', 
-          job_id: video.job_id,
           status: 'completed'
         }), { 
           headers: { 'Content-Type': 'application/json' } 
@@ -292,7 +288,6 @@ async function retryLocked(
 
       return new Response(JSON.stringify({ 
         success: true, 
-        job_id: video.job_id,
         status: 'in_queue'
       }), { 
         headers: { 'Content-Type': 'application/json' } 

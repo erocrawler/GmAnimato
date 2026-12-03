@@ -54,6 +54,14 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       });
     }
 
+    // Only completed videos may be published to gallery
+    if (is_published === true && existing.status !== 'completed') {
+      return new Response(
+        JSON.stringify({ error: 'Only completed videos can be published' }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
     // Prevent publishing NSFW photo-realistic content to gallery
     if (is_published && existing.is_nsfw === true && existing.is_photo_realistic === true) {
       return new Response(

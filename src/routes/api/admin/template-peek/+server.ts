@@ -42,22 +42,39 @@ export const POST: RequestHandler = async ({ locals, request }) => {
   }
 
   const resolved = path.resolve(templatePath);
-  const cwd = process.cwd();
+  const dataDir = path.resolve(process.cwd(), 'data');
+  const BLOCKED_DATA_FILES = new Set(['users.json', 'videos.json', 'admin_settings.json']);
 
-  // Mirror the builders' resolution but keep reads inside the project root.
-  if (resolved !== cwd && !resolved.startsWith(cwd + path.sep)) {
-    throw error(400, 'templatePath must resolve inside the project directory');
+  // Confine reads strictly to <cwd>/data/ (resolving symlinks) and block DB/settings JSON files.
+  let realDataDir: string;
+  try {
+    realDataDir = await fs.realpath(dataDir);
+  } catch {
+    realDataDir = dataDir;
+  }
+
+  if (!resolved.startsWith(dataDir + path.sep)) {
+    throw error(400, 'templatePath must resolve inside the data directory');
   }
   const ext = path.extname(resolved).toLowerCase();
   if (!['.json', '.tmpl', '.txt'].includes(ext)) {
     throw error(400, `Unsupported template file type "${ext || '(none)'}"`);
   }
+  if (BLOCKED_DATA_FILES.has(path.basename(resolved).toLowerCase())) {
+    throw error(403, 'Access to non-template data file is forbidden');
+  }
 
-  // Existence + size
+  // Existence + size (after realpath check against symlink escape)
+  let realTarget: string;
   let stat;
   try {
-    stat = await fs.stat(resolved);
-  } catch {
+    realTarget = await fs.realpath(resolved);
+    if (!realTarget.startsWith(realDataDir + path.sep) || BLOCKED_DATA_FILES.has(path.basename(realTarget).toLowerCase())) {
+      throw error(403, 'Forbidden template path');
+    }
+    stat = await fs.stat(realTarget);
+  } catch (e: any) {
+    if (e && typeof e === 'object' && 'status' in e) throw e;
     return json({
       exists: false,
       path: resolved,
@@ -81,7 +98,7 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     });
   }
 
-  const content = await fs.readFile(resolved, 'utf8');
+  const content = await fs.readFile(realTarget, 'utf8');
 
   // ---- Placeholder tokens the template expects -----------------------------
   const tokenRe = /\{([A-Za-z0-9_]+)\}/g;

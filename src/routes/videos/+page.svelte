@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
-  import { goto } from '$app/navigation';
+  import { goto, invalidateAll } from '$app/navigation';
   import { _ } from 'svelte-i18n';
   import VideoList from '$lib/components/VideoList.svelte';
   import Pagination from '$lib/components/Pagination.svelte';
@@ -16,7 +15,7 @@
       pageSize: number;
       sortBy: string;
       sortDirection: string;
-      status?: string;
+      statusFilter?: string;
       isPublished?: string;
       modelTypes: any[];
       modelTypeFilter: string[];
@@ -24,88 +23,85 @@
   }>();
   let videos = $state<any[]>([]);
   let loading = $state(false);
-  let layout = $state<'grid' | 'compact'>('grid');
-  let pollInterval: ReturnType<typeof setInterval> | null = null;
+  let deleteError = $state('');
 
   // Filter and sort state
-  let sortBy = $state<'upload' | 'completion'>(data.sortBy as 'upload' | 'completion');
-  let sortDirection = $state<'asc' | 'desc'>(data.sortDirection as 'asc' | 'desc');
-  let filterStatus = $state<string>(data.statusFilter || 'all');
-  let modelTypeFilter = $state<string[]>(data.modelTypeFilter || []);
-  
+  let sortBy = $state<'upload' | 'completion'>('upload');
+  let sortDirection = $state<'asc' | 'desc'>('desc');
+  let filterStatus = $state<string>('all');
+  let modelTypeFilter = $state<string[]>([]);
+
   $effect(() => {
     videos = data.videos;
-    sortBy = data.sortBy as 'upload' | 'completion';
-    sortDirection = data.sortDirection as 'asc' | 'desc';
+    loading = false;
+    sortBy = (data.sortBy as 'upload' | 'completion') || 'upload';
+    sortDirection = (data.sortDirection as 'asc' | 'desc') || 'desc';
     filterStatus = data.statusFilter || 'all';
     modelTypeFilter = data.modelTypeFilter || [];
   });
-  
+
   async function pollActiveVideos() {
     const activeVideos = videos.filter((v: any) => v.status === 'in_queue' || v.status === 'processing');
-    
-    if (activeVideos.length === 0) {
-      return;
-    }
+    if (activeVideos.length === 0) return;
 
-    for (const video of activeVideos) {
-      try {
-        const res = await fetch(`/api/video/${video.id}/status`);
-        if (res.ok) {
+    await Promise.all(
+      activeVideos.map(async (video: any) => {
+        try {
+          const res = await fetch(`/api/video/${video.id}/status`);
+          if (!res.ok) return;
           const statusData = await res.json();
-          console.log(`[Video List Poll] Status for ${video.id}:`, statusData);
-          
-          // Update the video in the list if status or progress changed
-          if (statusData.status !== video.status || 
-              statusData.progress_percentage !== video.progress_percentage) {
-            videos = videos.map((v: any) => 
-              v.id === video.id ? { 
-                ...v, 
-                status: statusData.status,
-                progress_percentage: statusData.progress_percentage,
-                progress_details: statusData.progress_details
-              } : v
+          if (
+            statusData.status !== video.status ||
+            statusData.progress_percentage !== video.progress_percentage ||
+            statusData.final_video_url !== video.final_video_url
+          ) {
+            videos = videos.map((v: any) =>
+              v.id === video.id
+                ? {
+                    ...v,
+                    status: statusData.status,
+                    progress_percentage: statusData.progress_percentage,
+                    progress_details: statusData.progress_details,
+                    final_video_url: statusData.final_video_url ?? v.final_video_url,
+                  }
+                : v
             );
           }
+        } catch (err) {
+          console.error(`[Video List Poll] Failed to poll status for ${video.id}:`, err);
         }
-      } catch (err) {
-        console.error(`[Video List Poll] Failed to poll status for ${video.id}:`, err);
-      }
-    }
+      })
+    );
   }
 
-  onMount(() => {
-    const hasActiveVideos = videos.some((v: any) => v.status === 'in_queue' || v.status === 'processing');
-    if (hasActiveVideos) {
-      pollActiveVideos(); // Initial poll
-      pollInterval = setInterval(pollActiveVideos, 10000); // Poll every 10 seconds
-    }
+  const hasActiveJobs = $derived(
+    videos.some((v: any) => v.status === 'in_queue' || v.status === 'processing')
+  );
+
+  $effect(() => {
+    if (!hasActiveJobs) return;
+    const id = setInterval(pollActiveVideos, 10000);
+    return () => clearInterval(id);
   });
 
-  onDestroy(() => {
-    if (pollInterval) {
-      clearInterval(pollInterval);
-    }
-  });
-  
   async function deleteVideo(id: string) {
     if (!confirm($_('videos.actions.deleteConfirm'))) {
       return;
     }
-    
+    deleteError = '';
     try {
       const res = await fetch(`/api/video/${id}`, {
         method: 'DELETE'
       });
-      
+
       if (res.ok) {
-        // Reload the page to refresh the list
-        window.location.reload();
+        videos = videos.filter((v: any) => v.id !== id);
+        await invalidateAll();
       } else {
-        alert('Failed to delete video');
+        deleteError = $_('videos.actions.deleteError');
       }
     } catch (err) {
-      alert('Error deleting video: ' + err);
+      deleteError = `${$_('videos.actions.deleteError')}: ${String(err)}`;
     }
   }
 
@@ -143,30 +139,25 @@
   }
 
   const hasActiveFilters = $derived(filterStatus !== 'all' || modelTypeFilter.length > 0);
-  
+
   // Conditionally set empty state message and action
   const emptyMessage = $derived(
-    hasActiveFilters 
+    hasActiveFilters
       ? $_('videos.empty.filtered')
       : $_('videos.empty.message')
   );
-  
+
   const emptyAction = $derived(
     hasActiveFilters
       ? null
       : { label: $_('videos.empty.button'), href: '/new' }
   );
-
-  $effect(() => {
-    videos = data.videos;
-    loading = false;
-  });
 </script>
 
 <div class="max-w-6xl mx-auto">
-  <div class="flex justify-between items-center mb-8">
+  <div class="flex flex-wrap justify-between items-center gap-4 mb-8">
     <h1 class="text-4xl font-bold">{$_('videos.title')}</h1>
-    <div class="flex gap-4 items-center">
+    <div class="flex flex-wrap gap-3 items-center">
       <LayoutToggle />
       <a href="/new" class="btn btn-primary">
         <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -176,6 +167,13 @@
       </a>
     </div>
   </div>
+
+  {#if deleteError}
+    <div role="alert" class="alert alert-error mb-4">
+      <span>{deleteError}</span>
+      <button class="btn btn-ghost btn-xs" onclick={() => (deleteError = '')}>✕</button>
+    </div>
+  {/if}
 
   <!-- Filter and Sort Controls -->
   <div class="mb-6 p-4 bg-base-200 rounded-lg">
@@ -218,7 +216,7 @@
     </div>
     {#if hasActiveFilters}
       <div class="mt-3 flex gap-2">
-        <button class="btn btn-ghost btn-xs" onclick={() => { filterStatus='all'; modelTypeFilter=[]; applyFilters(); }}>Clear filters</button>
+        <button class="btn btn-ghost btn-xs" onclick={() => { filterStatus='all'; modelTypeFilter=[]; applyFilters(); }}>{$_('videos.filters.clear')}</button>
       </div>
     {/if}
   </div>

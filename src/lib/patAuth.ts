@@ -10,6 +10,7 @@ import {
   TOKEN_ALLOWED_ENDPOINTS,
 } from './apiTokens';
 import type { TokenRateLimiter } from './rateLimit';
+import { canonicalizeGatePath } from './adminGate';
 
 /**
  * PAT request handling used by hooks.server.ts. Kept free of $env / SvelteKit
@@ -92,7 +93,8 @@ export async function gatePatRequest(
   const auth = await authenticatePat(bearer as string, deps, now);
   if (!auth.ok) return { kind: 'reject', response: auth.response };
 
-  if (input.isDataRequest || !isRouteAllowedForToken(input.method, input.pathname)) {
+  const canonicalPath = canonicalizeGatePath(input.pathname);
+  if (input.isDataRequest || !canonicalPath || !isRouteAllowedForToken(input.method, canonicalPath)) {
     return {
       kind: 'reject',
       response: new Response(

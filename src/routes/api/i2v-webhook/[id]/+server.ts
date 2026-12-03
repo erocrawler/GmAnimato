@@ -5,12 +5,31 @@ import { uploadBufferToS3 } from '$lib/s3';
 import { resolveCallbackVideoUrl, describeRejectedHost } from '$lib/callbackUrl';
 import { extractRef2VPosterFromResult } from '$lib/ref2vPoster';
 import { jsonServerError } from '$lib/server/safe-error';
+import { verifyWebhookSignature } from '$lib/webhookAuth';
+
+const MAX_WEBHOOK_VIDEO_BYTES = 100 * 1024 * 1024;
+
+function hasValidVideoMagicBytes(buffer: Buffer, ext: string): boolean {
+  if (ext === 'mp4') {
+    return buffer.length >= 12 && buffer.toString('ascii', 4, 8) === 'ftyp';
+  }
+  if (ext === 'webm') {
+    return buffer.length >= 4 && buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3;
+  }
+  return false;
+}
 
 export const POST: RequestHandler = async ({ request, params }) => {
   try {
     const id = params.id;
     if (!id) {
       return new Response(JSON.stringify({ error: 'missing video id' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+    }
+
+    const sigCheck = verifyWebhookSignature(request.url, id);
+    if (!sigCheck.ok) {
+      console.warn(`[Webhook] Signature rejected for video ${id}: ${sigCheck.reason}`);
+      return new Response(JSON.stringify({ error: 'invalid webhook signature' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
     }
 
     const body = await request.json();
@@ -47,7 +66,26 @@ export const POST: RequestHandler = async ({ request, params }) => {
       return new Response(JSON.stringify({ success: true, ignored: `video already ${existing.status}` }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
 
-    const patch: any = { status: status.toLowerCase() };
+    const rawStatus = status.toLowerCase();
+    const normalizedStatus = rawStatus === 'success_no_files' ? 'failed' : rawStatus;
+
+    // Validate status is one of the allowed values
+    const allowedStatuses = ['processing', 'completed', 'failed'];
+    if (!allowedStatuses.includes(normalizedStatus)) {
+      console.error(`[Webhook] Invalid status '${status}' for video ${id}. Allowed: ${allowedStatuses.join(', ')}`);
+      return new Response(
+        JSON.stringify({ error: `Invalid status. Allowed: ${allowedStatuses.join(', ')}` }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    // Do not let a delayed fire-and-forget progress webhook resurrect a failed video
+    if (existing.status === 'failed' && normalizedStatus === 'processing') {
+      console.warn(`[Webhook] Ignoring late processing update for failed video ${id}`);
+      return new Response(JSON.stringify({ success: true, ignored: 'video already failed' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+
+    const patch: any = { status: normalizedStatus };
     
     // Set dequeued_at when transitioning to processing
     if (patch.status === 'processing' && existing.status !== 'processing' && !existing.dequeued_at) {
@@ -110,9 +148,15 @@ export const POST: RequestHandler = async ({ request, params }) => {
           if (buffer.length === 0) {
             throw new Error('base64 payload empty');
           }
+          if (buffer.length > MAX_WEBHOOK_VIDEO_BYTES) {
+            throw new Error('base64 payload exceeds maximum size');
+          }
 
           const originalName: string = base64File.filename || '';
-          const ext = originalName.includes('.') ? originalName.split('.').pop() || '' : '';
+          const ext = (originalName.includes('.') ? originalName.split('.').pop() || '' : '').toLowerCase();
+          if (!hasValidVideoMagicBytes(buffer, ext)) {
+            throw new Error('invalid video magic bytes');
+          }
 
           const uploadedUrl = await uploadBufferToS3(buffer, ext);
           patch.final_video_url = uploadedUrl;
@@ -124,16 +168,6 @@ export const POST: RequestHandler = async ({ request, params }) => {
     }
 
     const finalStatus = patch.status;
-
-    // Validate status is one of the allowed values
-    const allowedStatuses = ['pending', 'processing', 'completed', 'failed', 'cancelled'];
-    if (!allowedStatuses.includes(finalStatus)) {
-      console.error(`[Webhook] Invalid status '${status}' for video ${id}. Allowed: ${allowedStatuses.join(', ')}`);
-      return new Response(
-        JSON.stringify({ error: `Invalid status. Allowed: ${allowedStatuses.join(', ')}` }),
-        { status: 400, headers: { 'Content-Type': 'application/json' } }
-      );
-    }
 
     // If we still do not have a final video URL and this is a completion event, mark as failed
     if (!patch.final_video_url && (finalStatus === 'completed' || finalStatus === 'failed')) {

@@ -1,5 +1,6 @@
 <script lang="ts">
     import { _ } from "svelte-i18n";
+    import { createStatusTranslations, getTranslatedStatus } from "$lib/videoStatus";
 
     let {
         video,
@@ -14,6 +15,15 @@
         showAuthor?: boolean;
         authorName?: string;
     } = $props();
+
+    const statusMap = $derived(createStatusTranslations((key) => $_(key)));
+    const translatedStatus = $derived(
+        video.status ? getTranslatedStatus(video.status, statusMap) : ""
+    );
+    const hasDisplayedAdditionalOptions = $derived(
+        video.additional_options?.motion_scale !== undefined ||
+            video.additional_options?.freelong_blend_strength !== undefined
+    );
 
     function getLoraDisplayName(loraId: string): string {
         const preset = loraPresets?.find((p) => p.id === loraId);
@@ -49,7 +59,7 @@
         </p>
     {/if}
     {#if video.status}
-        <p><strong>{$_("videoDetail.status")}:</strong> {video.status}</p>
+        <p><strong>{$_("videoDetail.status")}:</strong> {translatedStatus}</p>
     {/if}
     {#if video.is_published}
         <p>
@@ -104,7 +114,7 @@
             </div>
         </details>
     {/if}
-    {#if video.additional_options}
+    {#if hasDisplayedAdditionalOptions}
         <details class="mt-2">
             <summary class="cursor-pointer font-semibold"
                 >{$_("review.additionalOptions.title")}</summary

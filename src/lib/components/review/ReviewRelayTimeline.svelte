@@ -4,27 +4,51 @@
   // relaySegments / totalRelayFrames / selectedSegmentIndex.
   import { _ } from "svelte-i18n";
 
-  export let isEditable: boolean = true;
-  export let hasAdvancedFeatures: boolean = false;
-  export let relayGenerating: boolean = false;
-  export let relayMessage: string = "";
-  export let totalRelayFrames: number = 81;
-  export let relaySegments: { prompt: string; frames: number }[] = [];
-  export let generateRelayWithAI: () => void = () => {};
-  // Computed by the parent (also needed for the generate button) and passed in:
-  export let usedRelayFrames: number = 0;
-  export let relayFramesValid: boolean = true;
-  export let relaySegmentFramesValid: boolean = true;
-  export let relaySegmentPromptsValid: boolean = true;
-  export let canAddSegment: boolean = false;
+  interface RelaySegment {
+    prompt: string;
+    frames: number;
+  }
 
-  let selectedSegmentIndex: number = 0;
+  interface Props {
+    isEditable?: boolean;
+    hasAdvancedFeatures?: boolean;
+    relayGenerating?: boolean;
+    relayMessage?: string;
+    relayMessageType?: "success" | "error" | "info";
+    totalRelayFrames?: number;
+    relaySegments?: RelaySegment[];
+    generateRelayWithAI?: () => void;
+    // Computed by the parent (also needed for the generate button) and passed in:
+    usedRelayFrames?: number;
+    relayFramesValid?: boolean;
+    relaySegmentFramesValid?: boolean;
+    relaySegmentPromptsValid?: boolean;
+    canAddSegment?: boolean;
+  }
+
+  let {
+    isEditable = true,
+    hasAdvancedFeatures = false,
+    relayGenerating = false,
+    relayMessage = "",
+    relayMessageType = "success",
+    totalRelayFrames = $bindable(81),
+    relaySegments = $bindable([]),
+    generateRelayWithAI = () => {},
+    usedRelayFrames = 0,
+    relayFramesValid = true,
+    relaySegmentFramesValid = true,
+    relaySegmentPromptsValid = true,
+    canAddSegment = false,
+  }: Props = $props();
+
+  let selectedSegmentIndex = $state(0);
 
   const MAX_SEGMENT_FRAMES = 121;
   const MIN_SEGMENT_FRAMES = 9;
 
   // Max total relay frames based on user tier (free: 121, advanced: 177)
-  $: maxRelayFrames = hasAdvancedFeatures ? 177 : 121;
+  const maxRelayFrames = $derived(hasAdvancedFeatures ? 177 : 121);
 
   // Helper: snap n to nearest valid 4n+1 value
   function roundTo4n1(n: number): number {
@@ -212,7 +236,7 @@
     <h3 class="font-semibold text-sm">{$_("review.relay.segments")}</h3>
     <button
       class="btn btn-ghost btn-xs"
-      on:click={generateRelayWithAI}
+      onclick={generateRelayWithAI}
       disabled={!isEditable || relayGenerating}
     >
       {relayGenerating
@@ -223,10 +247,11 @@
 
   {#if relayMessage}
     <div
-      class="alert py-2 text-sm {relayMessage.includes('failed') ||
-      relayMessage.includes('error')
+      class="alert py-2 text-sm {relayMessageType === 'error'
         ? 'alert-error'
-        : 'alert-success'}"
+        : relayMessageType === 'info'
+          ? 'alert-info'
+          : 'alert-success'}"
     >
       {relayMessage}
     </div>
@@ -242,7 +267,7 @@
         class="btn btn-xs {totalRelayFrames === preset
           ? 'btn-primary'
           : 'btn-outline'}"
-        on:click={() => (totalRelayFrames = preset)}
+        onclick={() => (totalRelayFrames = preset)}
         disabled={!isEditable}
         >{(preset / 18).toFixed(1)}s ({preset}f)</button
       >
@@ -258,7 +283,7 @@
       min={81}
       max={maxRelayFrames}
       step={4}
-      on:blur={() => {
+      onblur={() => {
         totalRelayFrames = Math.max(
           81,
           Math.min(maxRelayFrames, roundTo4n1(totalRelayFrames)),
@@ -273,9 +298,9 @@
   <div
     class="relative w-full select-none"
     bind:this={timelineEl}
-    on:pointermove={onTimelinePointerMove}
-    on:pointerup={onTimelinePointerUp}
-    on:pointercancel={onTimelinePointerUp}
+    onpointermove={onTimelinePointerMove}
+    onpointerup={onTimelinePointerUp}
+    onpointercancel={onTimelinePointerUp}
     role="group"
     aria-label="Segment timeline"
   >
@@ -294,11 +319,11 @@
             ? 1
             : 0.65}; outline:{isSelected
             ? '2px solid white'
-            : 'none'}; outline-offset:'-2px';"
-          on:click={() => (selectedSegmentIndex = i)}
+            : 'none'}; outline-offset:-2px;"
+          onclick={() => (selectedSegmentIndex = i)}
           role="button"
           tabindex="0"
-          on:keydown={(e) =>
+          onkeydown={(e) =>
             e.key === "Enter" && (selectedSegmentIndex = i)}
           aria-label="Segment {i + 1}"
         >
@@ -331,7 +356,7 @@
               100}%;"
             role="separator"
             aria-label="Drag to resize"
-            on:pointerdown={(e) => onDividerPointerDown(e, i)}
+            onpointerdown={(e) => onDividerPointerDown(e, i)}
             style:cursor={isEditable ? "col-resize" : "default"}
           >
             <div
@@ -358,7 +383,7 @@
         style="left:{edgePct}%;"
         role="separator"
         aria-label="Drag to resize last segment"
-        on:pointerdown={onRightEdgePointerDown}
+        onpointerdown={onRightEdgePointerDown}
         style:cursor="col-resize"
       >
         <div
@@ -414,7 +439,7 @@
               <button
                 class="btn btn-ghost btn-xs"
                 title="Split segment"
-                on:click={() => {
+                onclick={() => {
                   const half = Math.floor(seg.frames / 2);
                   const other = seg.frames - half;
                   relaySegments = [
@@ -442,7 +467,7 @@
             {/if}
             <button
               class="btn btn-ghost btn-xs text-error"
-              on:click={() => removeRelaySegment(i)}
+              onclick={() => removeRelaySegment(i)}
               disabled={!isEditable || relaySegments.length <= 1}
               >{$_("review.relay.removeSegment")}</button
             >
@@ -450,7 +475,7 @@
         </div>
         <textarea
           value={seg.prompt}
-          on:input={(e) =>
+          oninput={(e) =>
             updateRelaySegmentPrompt(i, e.currentTarget.value)}
           placeholder={$_("review.promptPlaceholder")}
           class="textarea textarea-bordered textarea-sm h-20 w-full text-sm"
@@ -462,14 +487,14 @@
           <span class="opacity-50">{$_("review.relay.frames")}:</span>
           <button
             class="btn btn-ghost btn-xs px-1"
-            on:click={() => updateRelaySegmentFrames(i, seg.frames - 1)}
+            onclick={() => updateRelaySegmentFrames(i, seg.frames - 1)}
             disabled={!isEditable || seg.frames <= MIN_SEGMENT_FRAMES}
             >−</button
           >
           <span class="font-mono w-8 text-center">{seg.frames}</span>
           <button
             class="btn btn-ghost btn-xs px-1"
-            on:click={() => updateRelaySegmentFrames(i, seg.frames + 1)}
+            onclick={() => updateRelaySegmentFrames(i, seg.frames + 1)}
             disabled={!isEditable ||
               usedRelayFrames >= totalRelayFrames ||
               seg.frames >= MAX_SEGMENT_FRAMES}>+</button
@@ -483,7 +508,7 @@
   <div class="flex items-center justify-between text-xs">
     <button
       class="btn btn-outline btn-xs gap-1"
-      on:click={addRelaySegment}
+      onclick={addRelaySegment}
       disabled={!isEditable || !canAddSegment}
     >
       <svg

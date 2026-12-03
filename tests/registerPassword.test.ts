@@ -9,7 +9,11 @@ vi.mock('$lib/db', () => ({
   getAdminSettings: async () => ({ registrationEnabled: true }),
   createSession: async () => {},
 }));
-vi.mock('$lib/rateLimit', () => ({ authRateLimiter: { consume: () => ({ allowed: true, retryAfterSeconds: 0 }) } }));
+vi.mock('$lib/rateLimit', () => ({
+  authRateLimiter: { consume: () => ({ allowed: true, retryAfterSeconds: 0 }) },
+  authIpRateLimiter: { consume: () => ({ allowed: true, retryAfterSeconds: 0 }) },
+  loginLockout: { lockedFor: () => 0, recordFailure: () => {}, recordSuccess: () => {} },
+}));
 vi.mock('$lib/session', () => ({
   JWT_ENABLED: false,
   generateJWT: () => null,

@@ -115,11 +115,17 @@
   <div class={gridClasses}>
     {#each videos as v}
       {#if type === 'gallery'}
-        <!-- Gallery card -->
-        <a href="/gallery/{v.id}{queryParams ? `?${queryParams}` : ''}" class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow cursor-pointer">
-          {#if v.original_image_url}
+        <!-- Gallery card (relative container so like button is a sibling of <a>, not nested inside it) -->
+        <div class="card bg-base-100 shadow-xl hover:shadow-2xl transition-shadow relative">
+          <a href="/gallery/{v.id}{queryParams ? `?${queryParams}` : ''}" class="block cursor-pointer">
             <figure class="{$layoutMode === 'compact' ? 'h-32' : 'aspect-video'} bg-base-200">
-              <img src={getResizedImageUrl(v.original_image_url)} alt={v.prompt || 'Video thumbnail'} class="w-full h-full object-cover" />
+              {#if v.original_image_url}
+                <img src={getResizedImageUrl(v.original_image_url)} alt={v.prompt || $_('gallery.untitled')} class="w-full h-full object-cover" />
+              {:else}
+                <div class="w-full h-full flex items-center justify-center text-xs opacity-50 p-3 text-center">
+                  {$_('gallery.aiGenerated')}
+                </div>
+              {/if}
             </figure>
             {#if $layoutMode === 'grid'}
               <div class="card-body p-4">
@@ -133,35 +139,23 @@
                     </svg>
                     <span>{$_('gallery.aiGenerated')}</span>
                   </div>
-                  <button 
-                    class="btn btn-ghost btn-sm gap-1" 
-                    class:text-error={v.isLiked}
-                    onclick={(e) => onToggleLike?.(v.id, e)}
-                  >
-                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill={v.isLiked ? 'currentColor' : 'none'} viewBox="0 0 24 24" stroke="currentColor">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z" />
-                    </svg>
-                    <span>{v.likesCount || 0}</span>
-                  </button>
+                  <span class="w-12 h-8" aria-hidden="true"></span>
                 </div>
               </div>
-            {:else}
-              <!-- Compact: overlay likes on image -->
-              <div class="absolute bottom-2 right-2">
-                <button 
-                  class="btn btn-ghost btn-xs gap-1 bg-base-100/80" 
-                  class:text-error={v.isLiked}
-                  onclick={(e) => onToggleLike?.(v.id, e)}
-                >
-                  <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill={v.isLiked ? 'currentColor' : 'none'} viewBox="0 0 24 24" stroke="currentColor">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z" />
-                  </svg>
-                  <span class="text-xs">{v.likesCount || 0}</span>
-                </button>
-              </div>
             {/if}
-          {/if}
-        </a>
+          </a>
+          <button
+            class="btn btn-ghost {$layoutMode === 'compact' ? 'btn-xs bg-base-100/80 bottom-2 right-2' : 'btn-sm bottom-3 right-3'} gap-1 absolute"
+            class:text-error={v.isLiked}
+            aria-label={v.isLiked ? $_('gallery.unlike') : $_('gallery.like')}
+            onclick={(e) => onToggleLike?.(v.id, e)}
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" class={$layoutMode === 'compact' ? 'h-4 w-4' : 'h-5 w-5'} fill={v.isLiked ? 'currentColor' : 'none'} viewBox="0 0 24 24" stroke="currentColor">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z" />
+            </svg>
+            <span class={$layoutMode === 'compact' ? 'text-xs' : ''}>{v.likesCount || 0}</span>
+          </button>
+        </div>
       {:else}
         <!-- User/Admin card -->
         <div class="card bg-base-100 shadow-xl {$layoutMode === 'grid' ? 'image-full' : ''}">

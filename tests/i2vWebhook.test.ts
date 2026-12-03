@@ -169,7 +169,8 @@ describe('i2v webhook', () => {
     });
 
     it('base64 payload upload is unaffected', async () => {
-      await call('v1', { id: 'local-v1-abc', status: 'COMPLETED', files: [{ type: 'base64', filename: 'a.mp4', data: Buffer.from('abc').toString('base64') }] });
+      const mp4Bytes = Buffer.from('\x00\x00\x00\x18ftypmp42', 'binary');
+      await call('v1', { id: 'local-v1-abc', status: 'COMPLETED', files: [{ type: 'base64', filename: 'a.mp4', data: mp4Bytes.toString('base64') }] });
       expect(h.uploads).toBe(1);
       expect(h.video.status).toBe('completed');
       expect(h.video.final_video_url).toBe('/media/b/uploaded.mp4');
@@ -177,9 +178,10 @@ describe('i2v webhook', () => {
 
     it('an external s3_url is not rescued by a base64 file, and does not block it either', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const mp4Bytes = Buffer.from('\x00\x00\x00\x18ftypmp42', 'binary');
       await call('v1', { id: 'local-v1-abc', status: 'COMPLETED', files: [
         { type: 's3_url', filename: 'a.mp4', data: 'https://evil.test/a.mp4' },
-        { type: 'base64', filename: 'b.mp4', data: Buffer.from('abc').toString('base64') },
+        { type: 'base64', filename: 'b.mp4', data: mp4Bytes.toString('base64') },
       ] });
       expect(h.video.final_video_url).toBe('/media/b/uploaded.mp4');
       vi.restoreAllMocks();

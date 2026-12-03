@@ -4,7 +4,10 @@
   
   let { data }: { data: PageData } = $props();
   
-  let user = $derived(data.user);
+  let user = $state<any>(null);
+  $effect(() => {
+    user = data.user;
+  });
   let isGmGardUser = $derived(user?.roles?.includes('gmgard-user'));
   let sponsorUrl = $derived(data.sponsorUrl);
   
@@ -16,12 +19,17 @@
   let toastMessage = $state('');
   let toastType: 'success' | 'error' | 'info' = $state('info');
   let showToast = $state(false);
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
   
   function showNotification(message: string, type: 'success' | 'error' | 'info' = 'info') {
+    if (toastTimer) clearTimeout(toastTimer);
     toastMessage = message;
     toastType = type;
     showToast = true;
-    setTimeout(() => showToast = false, 3000);
+    toastTimer = setTimeout(() => {
+      showToast = false;
+      toastTimer = null;
+    }, 3000);
   }
   
   // Account info form
@@ -45,7 +53,7 @@
   let foundSponsor: any = $state(null);
   let roleToApply = $state('');
   let showSponsorConfirm = $state(false);
-  let claimingSponso = $state(false);
+  let claimingSponsor = $state(false);
   let updatingSponsorship = $state(false);
   
   // Fetch quota on mount
@@ -65,14 +73,12 @@
     }
   });
   
-  // Sponsor configuration
-  import { isTokenExpired } from '$lib/jwt';
-  
-  let sponsorApiConfigured = $derived(!!(data.sponsorApiUrl && data.sponsorApiToken));
+  // Sponsor configuration (computed server-side so sponsorApiToken/Url never reach the client)
+  let sponsorApiConfigured = $derived(Boolean(data.sponsorApiConfigured));
   let sponsorClaims = $derived(data.sponsorClaims || []);
   let activeClaim = $derived(sponsorClaims.find(c => !c.expired_at) || null);
   let expiredClaims = $derived(sponsorClaims.filter(c => c.expired_at) || []);
-  let tokenExpired = $derived(isTokenExpired(data.sponsorApiToken));
+  let tokenExpired = $derived(Boolean(data.sponsorTokenExpired));
   let sponsorFeatureDisabled = $derived(!sponsorApiConfigured || tokenExpired);
   
   async function searchSponsor() {
@@ -123,9 +129,9 @@
           foundSponsor = null;
         }
       } else {
-        const result = await response.json();
+        const result = await response.json().catch(() => ({}));
         const messageKey = result.messageCode ? getMessageKey(result.messageCode) : 'searchFailed';
-        showNotification($_(`profile.sponsor.errors.${messageKey}`), 'error');
+        showNotification($_(`profile.sponsor.backend.${messageKey}`), 'error');
         foundSponsor = null;
       }
     } catch (err) {
@@ -158,7 +164,7 @@
   async function confirmSponsorClaim() {
     if (!foundSponsor || !roleToApply) return;
     
-    claimingSponso = true;
+    claimingSponsor = true;
     
     try {
       const response = await fetch('/api/profile/claim-sponsor', {
@@ -188,14 +194,14 @@
         // Refresh page data to update sponsorClaims
         try { await invalidateAll(); } catch {}
       } else {
-        const result = await response.json();
+        const result = await response.json().catch(() => ({}));
         const messageKey = result.messageCode ? getMessageKey(result.messageCode) : 'claimFailed';
-        showNotification($_(`profile.sponsor.errors.${messageKey}`), 'error');
+        showNotification($_(`profile.sponsor.backend.${messageKey}`), 'error');
       }
     } catch (err) {
       showNotification($_('common.error') + ': ' + String(err), 'error');
     } finally {
-      claimingSponso = false;
+      claimingSponsor = false;
     }
   }
   
@@ -233,12 +239,20 @@
                 body: JSON.stringify({ username: activeClaim.sponsor_username, roleToApply: result.roleToApply }),
               });
               if (putResponse.ok) {
-                showNotification($_(`profile.sponsor.errors.${getMessageKey('CLAIM_SUCCESS')}`), 'success');
+                const putResult = await putResponse.json().catch(() => ({}));
+                showNotification($_(`profile.sponsor.backend.${getMessageKey('CLAIM_SUCCESS')}`, {
+                  values: { role: putResult.role || result.roleToApply }
+                }), 'success');
                 try { await invalidateAll(); } catch {}
               } else {
-                const putResult = await putResponse.json();
+                const putResult = await putResponse.json().catch(() => ({}));
                 const messageKey = putResult.messageCode ? getMessageKey(putResult.messageCode) : 'updateFailed';
-                showNotification($_(`profile.sponsor.errors.${messageKey}`), 'error');
+                showNotification(
+                  putResult.messageCode
+                    ? $_(`profile.sponsor.backend.${messageKey}`)
+                    : $_('profile.sponsor.errors.updateFailed'),
+                  'error'
+                );
               }
             }
           // Check if tier changed
@@ -341,6 +355,7 @@
   };
   let maxActiveTokens = $state(5);
   let apiTokens = $state<ApiTokenRow[]>([]);
+  let loadingTokens = $state(true);
   let tokenName = $state('');
   let tokenExpiryDays = $state(30);
   let creatingToken = $state(false);
@@ -349,6 +364,7 @@
   let activeTokenCount = $derived(apiTokens.filter((t) => t.status === 'active').length);
 
   async function loadApiTokens() {
+    loadingTokens = true;
     try {
       const res = await fetch('/api/profile/tokens');
       if (!res.ok) throw new Error(String(res.status));
@@ -358,6 +374,8 @@
     } catch (err) {
       console.error('Failed to load API tokens:', err);
       showNotification($_('profile.apiTokens.loadError'), 'error');
+    } finally {
+      loadingTokens = false;
     }
   }
 
@@ -413,7 +431,7 @@
   onMount(loadApiTokens);
 </script>
 
-<div class="container mx-auto p-6 max-w-4xl">
+<div class="max-w-4xl mx-auto">
   <h1 class="text-3xl font-bold mb-6">{$_('profile.title')}</h1>
   
   <!-- Floating Toast Notification -->
@@ -641,68 +659,6 @@
               {updatingSponsorship ? $_('profile.sponsor.checking') : $_('profile.sponsor.checkForUpdates')}
             </button>
           </div>
-
-          <!-- Expired Sponsor Claims -->
-          {#if expiredClaims.length > 0}
-            <div class="divider mt-6 mb-6"></div>
-            <h3 class="text-lg font-semibold mb-4 flex items-center gap-2 text-warning">
-              <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-                <path fill-rule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clip-rule="evenodd" />
-              </svg>
-              {$_('profile.sponsor.expiredSponsorship')}
-            </h3>
-            <div class="space-y-3">
-              {#each expiredClaims as expiredClaim}
-                <div class="card bg-base-300/50 shadow">
-                  <div class="card-body p-4">
-                    <div class="flex items-start justify-between gap-4">
-                      <div class="flex items-start gap-3 flex-1">
-                        {#if expiredClaim.sponsor_avatar}
-                          <img 
-                            src={expiredClaim.sponsor_avatar} 
-                            alt={expiredClaim.sponsor_nickname}
-                            class="w-12 h-12 rounded-full object-cover opacity-60"
-                          />
-                        {/if}
-                        <div class="flex-1">
-                          <p class="font-semibold opacity-70">{expiredClaim.sponsor_nickname || 'N/A'}</p>
-                          <p class="text-sm opacity-50">@{expiredClaim.sponsor_username}</p>
-                          <div class="flex gap-2 mt-2">
-                            <span class="badge badge-sm opacity-60">{expiredClaim.sponsor_tier}</span>
-                            <span class="badge badge-sm badge-warning">{$_('profile.sponsor.expired')}</span>
-                          </div>
-                          <p class="text-xs opacity-50 mt-2">
-                            {$_('profile.sponsor.expiredOn')} {expiredClaim.expired_at ? new Date(expiredClaim.expired_at).toLocaleDateString() : '-'}
-                          </p>
-                        </div>
-                      </div>
-                      <div class="text-right flex flex-col items-end gap-2">
-                        <p class="text-xs text-warning font-semibold">
-                          {#if sponsorUrl}
-                            <a href={sponsorUrl} target="_blank" rel="noopener noreferrer" class="link link-warning">
-                              {$_('profile.sponsor.renewReminder')}
-                            </a>
-                          {:else}
-                            {$_('profile.sponsor.renewReminder')}
-                          {/if}
-                        </p>
-                        <button 
-                          class="btn btn-xs btn-primary" 
-                          onclick={() => {
-                            sponsorUsername = expiredClaim.sponsor_username;
-                            searchSponsor();
-                          }}
-                          disabled={searchingSponsor || claimingSponso || sponsorFeatureDisabled}
-                        >
-                          {searchingSponsor ? $_('profile.sponsor.checking') : $_('profile.sponsor.checkForUpdates')}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              {/each}
-            </div>
-          {/if}
         {:else}
           <!-- Claim New Sponsorship -->
           <p class="text-sm opacity-70 mb-4">{$_('profile.sponsor.claimDescription')}</p>
@@ -718,12 +674,12 @@
                 bind:value={sponsorUsername}
                 class="input input-bordered join-item flex-1" 
                 placeholder={$_('profile.sponsor.searchPlaceholder')}
-                disabled={searchingSponsor || claimingSponso || sponsorFeatureDisabled}
+                disabled={searchingSponsor || claimingSponsor || sponsorFeatureDisabled}
               />
               <button 
                 class="btn join-item btn-primary" 
                 onclick={searchSponsor}
-                disabled={searchingSponsor || claimingSponso || !sponsorUsername.trim() || sponsorFeatureDisabled}
+                disabled={searchingSponsor || claimingSponsor || !sponsorUsername.trim() || sponsorFeatureDisabled}
               >
                 {searchingSponsor ? $_('profile.sponsor.searching') : $_('profile.sponsor.searchButton')}
               </button>
@@ -732,68 +688,68 @@
               {$_('profile.sponsor.usernameHelp')}
             </p>
           </div>
+        {/if}
 
-          <!-- Expired Sponsor Claims -->
-          {#if expiredClaims.length > 0}
-            <div class="divider mt-6 mb-6"></div>
-            <h3 class="text-lg font-semibold mb-4 flex items-center gap-2 text-warning">
-              <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-                <path fill-rule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clip-rule="evenodd" />
-              </svg>
-              {$_('profile.sponsor.expiredSponsorship')}
-            </h3>
-            <div class="space-y-3">
-              {#each expiredClaims as expiredClaim}
-                <div class="card bg-base-300/50 shadow">
-                  <div class="card-body p-4">
-                    <div class="flex items-start justify-between gap-4">
-                      <div class="flex items-start gap-3 flex-1">
-                        {#if expiredClaim.sponsor_avatar}
-                          <img 
-                            src={expiredClaim.sponsor_avatar} 
-                            alt={expiredClaim.sponsor_nickname}
-                            class="w-12 h-12 rounded-full object-cover opacity-60"
-                          />
-                        {/if}
-                        <div class="flex-1">
-                          <p class="font-semibold opacity-70">{expiredClaim.sponsor_nickname || 'N/A'}</p>
-                          <p class="text-sm opacity-50">@{expiredClaim.sponsor_username}</p>
-                          <div class="flex gap-2 mt-2">
-                            <span class="badge badge-sm opacity-60">{expiredClaim.sponsor_tier}</span>
-                            <span class="badge badge-sm badge-warning">{$_('profile.sponsor.expired')}</span>
-                          </div>
-                          <p class="text-xs opacity-50 mt-2">
-                            {$_('profile.sponsor.expiredOn')} {expiredClaim.expired_at ? new Date(expiredClaim.expired_at).toLocaleDateString() : '-'}
-                          </p>
+        <!-- Expired Sponsor Claims (shared across active/inactive views) -->
+        {#if expiredClaims.length > 0}
+          <div class="divider mt-6 mb-6"></div>
+          <h3 class="text-lg font-semibold mb-4 flex items-center gap-2 text-warning">
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
+              <path fill-rule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clip-rule="evenodd" />
+            </svg>
+            {$_('profile.sponsor.expiredSponsorship')}
+          </h3>
+          <div class="space-y-3">
+            {#each expiredClaims as expiredClaim}
+              <div class="card bg-base-300/50 shadow">
+                <div class="card-body p-4">
+                  <div class="flex items-start justify-between gap-4">
+                    <div class="flex items-start gap-3 flex-1">
+                      {#if expiredClaim.sponsor_avatar}
+                        <img 
+                          src={expiredClaim.sponsor_avatar} 
+                          alt={expiredClaim.sponsor_nickname}
+                          class="w-12 h-12 rounded-full object-cover opacity-60"
+                        />
+                      {/if}
+                      <div class="flex-1">
+                        <p class="font-semibold opacity-70">{expiredClaim.sponsor_nickname || 'N/A'}</p>
+                        <p class="text-sm opacity-50">@{expiredClaim.sponsor_username}</p>
+                        <div class="flex gap-2 mt-2">
+                          <span class="badge badge-sm opacity-60">{expiredClaim.sponsor_tier}</span>
+                          <span class="badge badge-sm badge-warning">{$_('profile.sponsor.expired')}</span>
                         </div>
-                      </div>
-                      <div class="text-right flex flex-col items-end gap-2">
-                        <p class="text-xs text-warning font-semibold">
-                          {#if sponsorUrl}
-                            <a href={sponsorUrl} target="_blank" rel="noopener noreferrer" class="link link-warning">
-                              {$_('profile.sponsor.renewReminder')}
-                            </a>
-                          {:else}
-                            {$_('profile.sponsor.renewReminder')}
-                          {/if}
+                        <p class="text-xs opacity-50 mt-2">
+                          {$_('profile.sponsor.expiredOn')} {expiredClaim.expired_at ? new Date(expiredClaim.expired_at).toLocaleDateString() : '-'}
                         </p>
-                        <button 
-                          class="btn btn-xs btn-primary" 
-                          onclick={() => {
-                            sponsorUsername = expiredClaim.sponsor_username;
-                            searchSponsor();
-                          }}
-                          disabled={searchingSponsor || claimingSponso || sponsorFeatureDisabled}
-                        >
-                          {searchingSponsor ? $_('profile.sponsor.checking') : $_('profile.sponsor.checkForUpdates')}
-                        </button>
                       </div>
+                    </div>
+                    <div class="text-right flex flex-col items-end gap-2">
+                      <p class="text-xs text-warning font-semibold">
+                        {#if sponsorUrl}
+                          <a href={sponsorUrl} target="_blank" rel="noopener noreferrer" class="link link-warning">
+                            {$_('profile.sponsor.renewReminder')}
+                          </a>
+                        {:else}
+                          {$_('profile.sponsor.renewReminder')}
+                        {/if}
+                      </p>
+                      <button 
+                        class="btn btn-xs btn-primary" 
+                        onclick={() => {
+                          sponsorUsername = expiredClaim.sponsor_username;
+                          searchSponsor();
+                        }}
+                        disabled={searchingSponsor || claimingSponsor || sponsorFeatureDisabled}
+                      >
+                        {searchingSponsor ? $_('profile.sponsor.checking') : $_('profile.sponsor.checkForUpdates')}
+                      </button>
                     </div>
                   </div>
                 </div>
-              {/each}
-            </div>
-          {/if}
+              </div>
+            {/each}
+          </div>
         {/if}
       </div>
     </div>
@@ -825,7 +781,7 @@
           
           {#if roleToApply}
             <div class="alert alert-info mb-4">
-              <span>{@html $_('profile.sponsor.confirmBenefit', { values: { role: roleToApply } })}</span>
+              <span>{$_('profile.sponsor.confirmBenefit', { values: { role: roleToApply } })}</span>
             </div>
           {:else}
             <div class="alert alert-warning mb-4">
@@ -842,9 +798,9 @@
           <button 
             class="btn btn-primary" 
             onclick={confirmSponsorClaim}
-            disabled={claimingSponso || !roleToApply}
+            disabled={claimingSponsor || !roleToApply}
           >
-            {claimingSponso ? $_('profile.sponsor.claiming') : $_('profile.sponsor.confirmButton')}
+            {claimingSponsor ? $_('profile.sponsor.claiming') : $_('profile.sponsor.confirmButton')}
           </button>
         </div>
       </div>
@@ -903,7 +859,12 @@
       <p class="text-xs opacity-60 mt-2">{$_('profile.apiTokens.limitHint', { values: { max: maxActiveTokens } })}</p>
 
       <h3 class="font-semibold mt-6 mb-2">{$_('profile.apiTokens.listTitle')}</h3>
-      {#if apiTokens.length === 0}
+      {#if loadingTokens}
+        <div class="flex items-center gap-2 text-sm opacity-60">
+          <span class="loading loading-spinner loading-xs"></span>
+          <span>{$_('common.loading')}...</span>
+        </div>
+      {:else if apiTokens.length === 0}
         <p class="text-sm opacity-60">{$_('profile.apiTokens.empty')}</p>
       {:else}
         <div class="overflow-x-auto">

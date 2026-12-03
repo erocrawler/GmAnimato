@@ -5,94 +5,104 @@
   import { onMount } from 'svelte';
   import { clipVideoToWebm, getVideoDuration } from '$lib/videoClipper';
   import { MAX_IMAGE_BYTES } from '$lib/mediaLimits';
-  import type { LoraPreset } from '$lib/loraPresets';
 
   type Mode = 'i2v' | 'fl2v' | 'ref2v';
-  let mode: Mode = 'i2v';
-  let imageFile: File | null = null;
-  let firstImageFile: File | null = null;
-  let lastImageFile: File | null = null;
-  let preview = '';
-  let firstPreview = '';
-  let lastPreview = '';
-  let validFile = false;
-  let validFirstFile = false;
-  let validLastFile = false;
-  let submitting = false;
-  let message = '';
-  let messageType: 'success' | 'error' = 'error';
-  let formElement: HTMLFormElement;
-  let imageInput: HTMLInputElement;
-  let firstImageInput: HTMLInputElement;
-  let lastImageInput: HTMLInputElement;
-  let isDraggingOver = false;
+  let { data = {} }: { data?: any } = $props();
+
+  let mode = $state<Mode>('i2v');
+  let imageFile = $state<File | null>(null);
+  let firstImageFile = $state<File | null>(null);
+  let lastImageFile = $state<File | null>(null);
+  let preview = $state('');
+  let firstPreview = $state('');
+  let lastPreview = $state('');
+  let validFile = $state(false);
+  let validFirstFile = $state(false);
+  let validLastFile = $state(false);
+  let submitting = $state(false);
+  let message = $state('');
+  let messageType = $state<'success' | 'error'>('error');
+  let formElement = $state<HTMLFormElement | undefined>(undefined);
+  let imageInput = $state<HTMLInputElement | undefined>(undefined);
+  let firstImageInput = $state<HTMLInputElement | undefined>(undefined);
+  let lastImageInput = $state<HTMLInputElement | undefined>(undefined);
+  let isDraggingOver = $state(false);
   let dragCounter = 0;
   let lastDragoverTimestamp = 0;
   let dragoverCheckInterval: ReturnType<typeof setInterval> | null = null;
 
   // ---- Ref2V state ----
-  export let data: any = {};
-  const reusableVideos: { id: string; prompt: string; url: string }[] = data.reusableVideos || [];
+  const reusableVideos = $derived<{ id: string; prompt: string; url: string }[]>(data.reusableVideos || []);
   // Ref2V mode is only offered once an admin has configured a ref2v workflow.
-  const hasRef2vWorkflow: boolean = data.hasRef2vWorkflow === true;
+  const hasRef2vWorkflow = $derived(data.hasRef2vWorkflow === true);
   // Current ref video source: either an uploaded File or a video URL
-  let refVideoSource: File | string | null = null;
-  let refVideoFile: File | null = null; // the client-clipped webm sent to the server
-  let refVideoUrlInput = ''; // user-pasted video URL (from their videos or the gallery)
-  let refVideoName = '';
-  let refVideoDuration = 0;
-  let clipStart = 0;
+  let refVideoSource = $state<File | string | null>(null);
+  let refVideoFile = $state<File | null>(null); // the client-clipped webm sent to the server
+  let refVideoUrlInput = $state(''); // user-pasted video URL (from their videos or the gallery)
+  let resolvingUrl = $state(false);
+  let refVideoName = $state('');
+  let refVideoDuration = $state(0);
+  let clipStart = $state(0);
   // Tier-based ref video length cap (free 6s / paid 15s), provided by the
   // server load so the client clips/limits to the user's entitlement.
-  const MAX_REF_VIDEO_SECONDS: number = data.maxRefVideoSeconds || 10;
-  let clipEnd = MAX_REF_VIDEO_SECONDS;
-  let clipBusy = false;
-  let clipError = '';
+  const MAX_REF_VIDEO_SECONDS = $derived<number>(data.maxRefVideoSeconds || 10);
+  let clipEnd = $state(10);
+  $effect(() => {
+    if (!refVideoSource) {
+      clipEnd = MAX_REF_VIDEO_SECONDS;
+    }
+  });
+  let clipBusy = $state(false);
+  let clipError = $state('');
   // True when the LAST client-side clip attempt failed (as opposed to a
   // validation error like notVideo/tooLarge). Lets submit distinguish "the
   // browser couldn't clip it — fall back to server" from "the input is
   // invalid — block" (see handleUploadEnhance).
-  let refVideoClipFailed = false;
+  let refVideoClipFailed = $state(false);
   // Browser can't decode this container (e.g. MKV in Chromium — no Matroska
   // demuxer), so duration can't be probed and client-side clipping is
   // impossible. The raw file is uploaded and the server ffmpeg trims it.
-  let refVideoNeedsServerClip = false;
-  let includeAudio = true; // include the source audio track in the clip (default on)
-  let refVideoPreviewUrl = '';
+  let refVideoNeedsServerClip = $state(false);
+  let includeAudio = $state(true); // include the source audio track in the clip (default on)
+  let refVideoSourcePreviewUrl = $state('');
+  let refVideoPreviewUrl = $state('');
   // Clip range: one of the two thumbs is "active" so overlapping thumbs stay draggable
-  let clipActiveThumb: 'start' | 'end' = 'start';
+  let clipActiveThumb = $state<'start' | 'end'>('start');
   // Whether the current source can be clipped client-side (File or same-origin
   // URL). Cross-origin URLs (legacy S3 links) can't be read by canvas — the
   // clip controls are hidden and the URL is passed through to the server.
-  $: canClipRefVideo =
+  const canClipRefVideo = $derived(
     !refVideoSource ||
-    refVideoSource instanceof File ||
-    (typeof refVideoSource === 'string' &&
-      (refVideoSource.startsWith('/') ||
-        (typeof location !== 'undefined' && refVideoSource.startsWith(location.origin))));
+      refVideoSource instanceof File ||
+      (typeof refVideoSource === 'string' &&
+        (refVideoSource.startsWith('/') ||
+          (typeof location !== 'undefined' && refVideoSource.startsWith(location.origin))))
+  );
   // Slider range: span the FULL source duration when known, so the user can
   // pick WHERE the (max tier cap) clip comes from. Fall back to the clip cap
   // when the duration is unknown (e.g. cross-origin URLs). The clip LENGTH is
   // enforced in the drag handlers below (window slides within the source), so
   // the UI can never select a range longer than MAX_REF_VIDEO_SECONDS.
-  $: sliderMax = refVideoDuration > 0 ? refVideoDuration : MAX_REF_VIDEO_SECONDS;
+  const sliderMax = $derived(refVideoDuration > 0 ? refVideoDuration : MAX_REF_VIDEO_SECONDS);
   // Up to 6 ref images (2 per row x 3 rows)
-  let refImages: { file: File | null; preview: string; valid: boolean }[] = [];
-  for (let i = 0; i < 6; i++) refImages.push({ file: null, preview: '', valid: false });
-  let refImageInputs: (HTMLInputElement | undefined)[] = [];
-  let refVideoInput: HTMLInputElement;
+  let refImages = $state<{ file: File | null; preview: string; valid: boolean }[]>(
+    Array.from({ length: 6 }, () => ({ file: null, preview: '', valid: false }))
+  );
+  let refImageInputs = $state<(HTMLInputElement | undefined)[]>([]);
+  let refVideoSourceInput = $state<HTMLInputElement | undefined>(undefined);
+  let refVideoInput = $state<HTMLInputElement | undefined>(undefined);
 
   // Standalone reference audio (ref2v): a single ≤15s clip, referenced as
   // <Audio 1> in the prompt (see the review page). It is a SEPARATE audio
   // input from the ref video's soundtrack — both can be present. Mirrors the
   // ref-video flow: a visible "choose" input feeds a hidden named input that
   // the form actually submits.
-  let refAudioFile: File | null = null;
-  let refAudioDuration = 0;
-  let refAudioError = '';
-  let refAudioPreviewUrl = '';
-  let refAudioChooseInput: HTMLInputElement;
-  let refAudioInput: HTMLInputElement;
+  let refAudioFile = $state<File | null>(null);
+  let refAudioDuration = $state(0);
+  let refAudioError = $state('');
+  let refAudioPreviewUrl = $state('');
+  let refAudioChooseInput = $state<HTMLInputElement | undefined>(undefined);
+  let refAudioInput = $state<HTMLInputElement | undefined>(undefined);
   const MAX_REF_AUDIO_SECONDS = 15;
 
   function setFileInput(inputEl: HTMLInputElement | undefined, file: File | null) {
@@ -145,6 +155,9 @@
     setFileInput(imageInput, null);
     setFileInput(firstImageInput, null);
     setFileInput(lastImageInput, null);
+    resetRefVideo();
+    resetRefAudio();
+    for (let i = 0; i < 6; i++) removeRefImage(i);
   }
 
   function onFile(e: Event) {
@@ -367,6 +380,7 @@
           }
           message = $_('newVideo.success');
           messageType = 'success';
+          setTimeout(() => (message = ''), 3000);
         } else if (result.data.error) {
           message = $_('newVideo.errors.uploadFailed', { values: { error: result.data.error } });
           messageType = 'error';
@@ -375,13 +389,25 @@
         message = $_('newVideo.errors.unexpectedError');
         messageType = 'error';
       }
-      setTimeout(() => (message = ''), 3000);
     };
   }
 
-  $: isFormValid = mode === 'i2v' ? validFile : mode === 'fl2v' ? (validFirstFile && validLastFile) : true;
+  const isFormValid = $derived(mode === 'i2v' ? validFile : mode === 'fl2v' ? (validFirstFile && validLastFile) : true);
 
   // ---- Ref2V handlers ----
+
+  function invalidateClippedFile() {
+    if (!refVideoFile) return;
+    refVideoFile = null;
+    refVideoClipFailed = false;
+    setFileInput(refVideoInput, null);
+    if (refVideoPreviewUrl && refVideoPreviewUrl !== refVideoSourcePreviewUrl && refVideoPreviewUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(refVideoPreviewUrl);
+    }
+    if (refVideoSourcePreviewUrl) {
+      refVideoPreviewUrl = refVideoSourcePreviewUrl;
+    }
+  }
 
   function resetRefVideo() {
     refVideoSource = null;
@@ -397,7 +423,12 @@
     if (refVideoPreviewUrl && refVideoPreviewUrl.startsWith('blob:')) {
       URL.revokeObjectURL(refVideoPreviewUrl);
     }
+    if (refVideoSourcePreviewUrl && refVideoSourcePreviewUrl !== refVideoPreviewUrl && refVideoSourcePreviewUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(refVideoSourcePreviewUrl);
+    }
+    refVideoSourcePreviewUrl = '';
     refVideoPreviewUrl = '';
+    setFileInput(refVideoSourceInput, null);
     setFileInput(refVideoInput, null);
   }
 
@@ -417,7 +448,9 @@
     resetRefVideo();
     refVideoSource = f;
     refVideoName = f.name || 'ref_video.webm';
-    refVideoPreviewUrl = URL.createObjectURL(f);
+    const blobUrl = URL.createObjectURL(f);
+    refVideoSourcePreviewUrl = blobUrl;
+    refVideoPreviewUrl = blobUrl;
     try {
       const dur = await getVideoDuration(f);
       refVideoNeedsServerClip = false;
@@ -437,82 +470,77 @@
 
   async function useVideoUrl(url: string) {
     const trimmed = (url || '').trim();
-    if (!trimmed) return;
+    if (!trimmed || resolvingUrl) return;
     clipError = '';
+    resolvingUrl = true;
 
-    // Absolute URLs pointing at our own /media/ proxy (e.g. pasted from the
-    // production site: https://animato.gmgard.moe/media/wan/xxx.mp4) are
-    // normalized to the relative /media/... form. The browser then loads them
-    // same-origin (no CORS), the client can clip them, and the server treats
-    // them as media-proxy URLs — probing audio via S3_ENDPOINT instead of
-    // fetching the app domain (which returns 403 without a session).
-    const mediaMatch = trimmed.match(/^https?:\/\/[^/]+\/(media\/.+)$/i);
-    const input = mediaMatch ? `/${mediaMatch[1]}` : trimmed;
+    try {
+      // Absolute URLs pointing at our own /media/ proxy (e.g. pasted from the
+      // production site: https://animato.gmgard.moe/media/wan/xxx.mp4) are
+      // normalized to the relative /media/... form.
+      const mediaMatch = trimmed.match(/^https?:\/\/[^/]+\/(media\/.+)$/i);
+      const input = mediaMatch ? `/${mediaMatch[1]}` : trimmed;
 
-    let resolvedSource: string = input;
-    let resolvedName = 'ref_video.webm';
+      let resolvedSource: string = input;
+      let resolvedName = 'ref_video.webm';
 
-    // Page URLs / video IDs are resolved to the actual file URL via the
-    // server (access-checked, returns a proxied /media/... URL):
-    //   https://host/videos/<id>  /videos/<id>  /gallery/<id>  /<id>  https://host/<id>
-    const isPageOrId =
-      /\/videos\/[a-z0-9]{10,}(?:[?#]|$)/i.test(input) ||
-      /\/gallery\/[a-z0-9]{10,}(?:[?#]|$)/i.test(input) ||
-      /^\/?[a-z0-9]{20,}$/i.test(input) ||
-      /^https?:\/\/[^/]+\/[a-z0-9]{20,}(?:[?#]|$)/i.test(input);
-    if (isPageOrId) {
-      try {
-        const res = await fetch('/api/video/resolve-ref', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url: trimmed }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.success || !data.url) {
-          if (data.error && /not ready|not completed/i.test(String(data.error))) {
-            clipError = $_('newVideo.mode.ref2v.errors.urlNotReady');
-          } else {
-            clipError = data.error || $_('newVideo.mode.ref2v.errors.invalidUrl');
+      // Page URLs / video IDs are resolved to the actual file URL via the server
+      const isPageOrId =
+        /\/videos\/[a-z0-9]{10,}(?:[?#]|$)/i.test(input) ||
+        /\/gallery\/[a-z0-9]{10,}(?:[?#]|$)/i.test(input) ||
+        /^\/?[a-z0-9]{20,}$/i.test(input) ||
+        /^https?:\/\/[^/]+\/[a-z0-9]{20,}(?:[?#]|$)/i.test(input);
+      if (isPageOrId) {
+        try {
+          const res = await fetch('/api/video/resolve-ref', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: trimmed }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.success || !data.url) {
+            if (data.error && /not ready|not completed/i.test(String(data.error))) {
+              clipError = $_('newVideo.mode.ref2v.errors.urlNotReady');
+            } else {
+              clipError = data.error || $_('newVideo.mode.ref2v.errors.invalidUrl');
+            }
+            return;
           }
+          resolvedSource = data.url;
+          resolvedName = data.name || 'ref_video.webm';
+        } catch (e) {
+          clipError = String(e);
           return;
         }
-        resolvedSource = data.url;
-        resolvedName = data.name || 'ref_video.webm';
-      } catch (e) {
-        clipError = String(e);
+      } else if (!/^(\/|https?:\/\/)/i.test(input)) {
+        // Direct media URLs: /media/... or http(s) video URLs
+        clipError = $_('newVideo.mode.ref2v.errors.invalidUrl');
         return;
       }
-    } else if (!/^(\/|https?:\/\/)/i.test(input)) {
-      // Direct media URLs: /media/... or http(s) video URLs
-      clipError = $_('newVideo.mode.ref2v.errors.invalidUrl');
-      return;
-    }
 
-    resetRefVideo();
-    refVideoSource = resolvedSource;
-    refVideoName = resolvedName;
-    refVideoPreviewUrl = resolvedSource;
-    try {
-      // Best-effort: probe duration so the clip slider spans the full source.
-      const dur = await getVideoDuration(resolvedSource);
-      refVideoDuration = dur;
-      clipStart = 0;
-      clipEnd = Math.min(MAX_REF_VIDEO_SECONDS, dur);
-    } catch {
-      // Cross-origin URLs can't be probed — leave duration 0 and rely on the
-      // MAX cap (clip controls are hidden for those anyway).
-      refVideoDuration = 0;
-      clipStart = 0;
-      clipEnd = MAX_REF_VIDEO_SECONDS;
+      resetRefVideo();
+      refVideoSource = resolvedSource;
+      refVideoName = resolvedName;
+      refVideoSourcePreviewUrl = resolvedSource;
+      refVideoPreviewUrl = resolvedSource;
+      try {
+        // Best-effort: probe duration so the clip slider spans the full source.
+        const dur = await getVideoDuration(resolvedSource);
+        refVideoDuration = dur;
+        clipStart = 0;
+        clipEnd = Math.min(MAX_REF_VIDEO_SECONDS, dur);
+      } catch {
+        // Cross-origin URLs can't be probed — leave duration 0 and rely on the
+        // MAX cap (clip controls are hidden for those anyway).
+        refVideoDuration = 0;
+        clipStart = 0;
+        clipEnd = MAX_REF_VIDEO_SECONDS;
+      }
+    } finally {
+      resolvingUrl = false;
     }
   }
 
-  // Drag handlers enforce the clip LENGTH cap in the UI: the selected window
-  // [clipStart, clipEnd] can never exceed MAX_REF_VIDEO_SECONDS. Dragging a
-  // thumb past the cap slides the OTHER thumb along, so the window keeps its
-  // max length and can move anywhere within the source (e.g. drag the end
-  // thumb to 15s of a 17s video -> window 5-15s, still a 10s clip), instead of
-  // allowing an arbitrarily long range that would only be capped later.
   function onClipStartInput(e: Event) {
     const v = Number((e.target as HTMLInputElement).value);
     let start = Math.max(0, Math.min(v, clipEnd - 0.1));
@@ -525,6 +553,7 @@
     clipStart = start;
     clipEnd = end;
     clipActiveThumb = 'start';
+    invalidateClippedFile();
   }
 
   function onClipEndInput(e: Event) {
@@ -539,6 +568,7 @@
     clipStart = start;
     clipEnd = end;
     clipActiveThumb = 'end';
+    invalidateClippedFile();
   }
 
   function onClipRangePointerDown(e: PointerEvent) {
@@ -567,7 +597,7 @@
       const clippedName = `${baseName}.${ext}`;
       refVideoFile = new File([result.blob], clippedName, { type: result.mimeType });
       setFileInput(refVideoInput, refVideoFile);
-      if (refVideoPreviewUrl && refVideoPreviewUrl.startsWith('blob:')) {
+      if (refVideoPreviewUrl && refVideoPreviewUrl !== refVideoSourcePreviewUrl && refVideoPreviewUrl.startsWith('blob:')) {
         URL.revokeObjectURL(refVideoPreviewUrl);
       }
       refVideoPreviewUrl = URL.createObjectURL(refVideoFile);
@@ -750,7 +780,9 @@
           resetRefVideo();
           refVideoSource = videoFile;
           refVideoName = videoFile.name || 'ref_video.webm';
-          refVideoPreviewUrl = URL.createObjectURL(videoFile);
+          const blobUrl = URL.createObjectURL(videoFile);
+          refVideoSourcePreviewUrl = blobUrl;
+          refVideoPreviewUrl = blobUrl;
           getVideoDuration(videoFile).then((dur) => {
             refVideoNeedsServerClip = false;
             refVideoDuration = dur;
@@ -789,42 +821,6 @@
           handleFileInput(imageFiles[0], 'first_image');
         }
       }
-    }
-  }
-
-  function handleDropFirstImage(e: DragEvent) {
-    e.preventDefault();
-    e.stopPropagation();
-    dragCounter = 0;
-    isDraggingOver = false;
-    lastDragoverTimestamp = 0;
-
-    const files = e.dataTransfer?.files;
-    if (!files || files.length === 0) {
-      return;
-    }
-
-    const imageFile = Array.from(files).find((f) => f.type.startsWith('image/'));
-    if (imageFile) {
-      handleFileInput(imageFile, 'first_image');
-    }
-  }
-
-  function handleDropLastImage(e: DragEvent) {
-    e.preventDefault();
-    e.stopPropagation();
-    dragCounter = 0;
-    isDraggingOver = false;
-    lastDragoverTimestamp = 0;
-
-    const files = e.dataTransfer?.files;
-    if (!files || files.length === 0) {
-      return;
-    }
-
-    const imageFile = Array.from(files).find((f) => f.type.startsWith('image/'));
-    if (imageFile) {
-      handleFileInput(imageFile, 'last_image');
     }
   }
 
@@ -910,7 +906,8 @@
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2m7-2a9 9 0 11-18 0 9 9 0 0118 0z" />
         {/if}
       </svg>
-      <span>{message}</span>
+      <span class="flex-1">{message}</span>
+      <button type="button" class="btn btn-ghost btn-xs" onclick={() => (message = '')} aria-label={$_('common.close')}>✕</button>
     </div>
   {/if}
 
@@ -919,10 +916,10 @@
     class:ring-4={isDraggingOver}
     class:ring-primary={isDraggingOver}
     class:scale-105={isDraggingOver}
-    on:dragenter={handleDragEnter}
-    on:dragover={handleDragOver}
-    on:dragleave={handleDragLeave}
-    on:drop={handleDrop}
+    ondragenter={handleDragEnter}
+    ondragover={handleDragOver}
+    ondragleave={handleDragLeave}
+    ondrop={handleDrop}
     role="region"
   >
     <div class="card-body">
@@ -944,14 +941,14 @@
           </div>
           <div class="flex flex-col sm:flex-row sm:flex-wrap gap-4">
             <label class="label cursor-pointer gap-2 flex-1 min-w-0 basis-full sm:basis-[30%] border rounded-lg p-4" class:border-primary={mode === 'i2v'} class:bg-base-200={mode === 'i2v'}>
-              <input type="radio" name="mode" value="i2v" bind:group={mode} on:change={onModeChange} class="radio radio-primary shrink-0" />
+              <input type="radio" name="mode" value="i2v" bind:group={mode} onchange={onModeChange} class="radio radio-primary shrink-0" />
               <div class="flex-1 min-w-0 whitespace-normal">
                 <span class="label-text font-semibold break-words">{$_('newVideo.mode.i2v.title')}</span>
                 <p class="text-xs opacity-70 mt-1 break-words">{$_('newVideo.mode.i2v.description')}</p>
               </div>
             </label>
             <label class="label cursor-pointer gap-2 flex-1 min-w-0 basis-full sm:basis-[30%] border rounded-lg p-4" class:border-primary={mode === 'fl2v'} class:bg-base-200={mode === 'fl2v'}>
-              <input type="radio" name="mode" value="fl2v" bind:group={mode} on:change={onModeChange} class="radio radio-primary shrink-0" />
+              <input type="radio" name="mode" value="fl2v" bind:group={mode} onchange={onModeChange} class="radio radio-primary shrink-0" />
               <div class="flex-1 min-w-0 whitespace-normal">
                 <span class="label-text font-semibold break-words">{$_('newVideo.mode.fl2v.title')}</span>
                 <p class="text-xs opacity-70 mt-1 break-words">{$_('newVideo.mode.fl2v.description')}</p>
@@ -959,7 +956,7 @@
             </label>
             {#if hasRef2vWorkflow}
               <label class="label cursor-pointer gap-2 flex-1 min-w-0 basis-full sm:basis-[30%] border rounded-lg p-4" class:border-primary={mode === 'ref2v'} class:bg-base-200={mode === 'ref2v'}>
-                <input type="radio" name="mode" value="ref2v" bind:group={mode} on:change={onModeChange} class="radio radio-primary shrink-0" />
+                <input type="radio" name="mode" value="ref2v" bind:group={mode} onchange={onModeChange} class="radio radio-primary shrink-0" />
                 <div class="flex-1 min-w-0 whitespace-normal">
                   <span class="label-text font-semibold break-words">{$_('newVideo.mode.ref2v.title')}</span>
                   <p class="text-xs opacity-70 mt-1 break-words">{$_('newVideo.mode.ref2v.description')}</p>
@@ -982,8 +979,8 @@
               type="file" 
               accept="image/*" 
               bind:this={imageInput}
-              on:change={onFile}
-              on:drop={(e) => { e.preventDefault(); e.stopPropagation(); const file = e.dataTransfer?.files?.[0]; if (file) handleFileInput(file, 'image'); }}
+              onchange={onFile}
+              ondrop={(e) => { e.preventDefault(); e.stopPropagation(); resetDragStates(); const file = e.dataTransfer?.files?.[0]; if (file) handleFileInput(file, 'image'); }}
               class="file-input file-input-bordered file-input-primary w-full"
               required 
             />
@@ -1010,8 +1007,8 @@
                 type="file" 
                 accept="image/*" 
                 bind:this={firstImageInput}
-                on:change={onFirstFile}
-                on:drop={(e) => { e.preventDefault(); e.stopPropagation(); const file = e.dataTransfer?.files?.[0]; if (file) handleFileInput(file, 'first_image'); }}
+                onchange={onFirstFile}
+                ondrop={(e) => { e.preventDefault(); e.stopPropagation(); resetDragStates(); const file = e.dataTransfer?.files?.[0]; if (file) handleFileInput(file, 'first_image'); }}
                 class="file-input file-input-bordered file-input-primary w-full"
                 required 
               />
@@ -1033,8 +1030,8 @@
                 type="file" 
                 accept="image/*" 
                 bind:this={lastImageInput}
-                on:change={onLastFile}
-                on:drop={(e) => { e.preventDefault(); e.stopPropagation(); const file = e.dataTransfer?.files?.[0]; if (file) handleFileInput(file, 'last_image'); }}
+                onchange={onLastFile}
+                ondrop={(e) => { e.preventDefault(); e.stopPropagation(); resetDragStates(); const file = e.dataTransfer?.files?.[0]; if (file) handleFileInput(file, 'last_image'); }}
                 class="file-input file-input-bordered file-input-primary w-full"
                 required 
               />
@@ -1052,7 +1049,7 @@
               <button 
                 type="button"
                 class="btn btn-ghost btn-sm"
-                on:click={swapImages}
+                onclick={swapImages}
               >
                 <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16V4m0 0L3 4m4 0l4-4m10 4v12m0 0l4 4m-4-4l-4 4" />
@@ -1080,7 +1077,8 @@
               id="ref_video_source" 
               type="file" 
               accept="video/*" 
-              on:change={onRefVideoFile}
+              bind:this={refVideoSourceInput}
+              onchange={onRefVideoFile}
               class="file-input file-input-bordered file-input-primary w-full"
             />
             <input id="ref_video" name="ref_video" type="file" accept="video/*" class="hidden" bind:this={refVideoInput} />
@@ -1098,15 +1096,21 @@
                 class="input input-bordered input-sm flex-1 min-w-0"
                 placeholder={$_('newVideo.mode.ref2v.urlPlaceholder')}
                 bind:value={refVideoUrlInput}
+                disabled={resolvingUrl}
                 list="ref2v-video-suggestions"
-                on:keydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); useVideoUrl(refVideoUrlInput); } }}
+                onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); useVideoUrl(refVideoUrlInput); } }}
               />
               <button
                 type="button"
                 class="btn btn-sm btn-outline"
-                disabled={!refVideoUrlInput.trim()}
-                on:click={() => useVideoUrl(refVideoUrlInput)}
-              >{$_('newVideo.mode.ref2v.urlUse')}</button>
+                disabled={!refVideoUrlInput.trim() || resolvingUrl}
+                onclick={() => useVideoUrl(refVideoUrlInput)}
+              >
+                {#if resolvingUrl}
+                  <span class="loading loading-spinner loading-xs"></span>
+                {/if}
+                {$_('newVideo.mode.ref2v.urlUse')}
+              </button>
             </div>
             {#if reusableVideos.length > 0}
               <datalist id="ref2v-video-suggestions">
@@ -1118,9 +1122,15 @@
           </div>
 
           {#if refVideoSource}
-            <div class="mt-4 rounded-lg overflow-hidden shadow-lg bg-base-200">
+            <div class="mt-4 rounded-lg overflow-hidden shadow-lg bg-base-200 relative">
+              <button
+                type="button"
+                class="btn btn-circle btn-xs btn-error absolute top-2 right-2 z-10"
+                onclick={resetRefVideo}
+                aria-label={$_('common.delete')}
+              >✕</button>
               {#if refVideoNeedsServerClip}
-                <div class="flex items-center gap-3 p-4 text-sm opacity-80">
+                <div class="flex items-center gap-3 p-4 pr-10 text-sm opacity-80">
                   <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 4v16M17 4v16M3 8h4M3 16h4M17 8h4M17 16h4M3 12h18" />
                   </svg>
@@ -1152,7 +1162,7 @@
                   style={`--range-min: 0; --range-max: ${sliderMax}; --range-a: ${clipStart}; --range-b: ${clipEnd};`}
                   role="group"
                   aria-label={$_('newVideo.mode.ref2v.clipRange')}
-                  on:pointerdown={onClipRangePointerDown}
+                  onpointerdown={onClipRangePointerDown}
                 >
                   <input
                     type="range"
@@ -1160,7 +1170,7 @@
                     max={sliderMax}
                     step="0.1"
                     bind:value={clipStart}
-                    on:input={onClipStartInput}
+                    oninput={onClipStartInput}
                     class:z-raise={clipActiveThumb === 'start'}
                     aria-label={$_('newVideo.mode.ref2v.clipStart')}
                   />
@@ -1170,7 +1180,7 @@
                     max={sliderMax}
                     step="0.1"
                     bind:value={clipEnd}
-                    on:input={onClipEndInput}
+                    oninput={onClipEndInput}
                     class:z-raise={clipActiveThumb === 'end'}
                     aria-label={$_('newVideo.mode.ref2v.clipEnd')}
                   />
@@ -1183,7 +1193,7 @@
                     <span class="text-sm">{$_('newVideo.mode.ref2v.serverClipHint')}</span>
                   </div>
                 {:else}
-                  <button type="button" class="btn btn-primary" disabled={clipBusy} on:click={applyClip}>
+                  <button type="button" class="btn btn-primary" disabled={clipBusy} onclick={applyClip}>
                     {#if clipBusy}
                       <span class="loading loading-spinner"></span>
                     {:else}
@@ -1205,6 +1215,7 @@
                   type="checkbox"
                   class="checkbox checkbox-primary checkbox-sm"
                   bind:checked={includeAudio}
+                  onchange={invalidateClippedFile}
                 />
                 <span class="text-sm">{$_('newVideo.mode.ref2v.includeAudio')}</span>
               </label>
@@ -1231,7 +1242,7 @@
               id="ref_audio_source"
               type="file"
               accept="audio/*"
-              on:change={onRefAudioFile}
+              onchange={onRefAudioFile}
               bind:this={refAudioChooseInput}
               class="file-input file-input-bordered file-input-primary w-full"
             />
@@ -1249,7 +1260,7 @@
                 <button
                   type="button"
                   class="btn btn-circle btn-xs btn-error"
-                  on:click={resetRefAudio}
+                  onclick={resetRefAudio}
                   aria-label={$_('newVideo.mode.ref2v.audioRemove')}
                 >✕</button>
               </div>
@@ -1277,15 +1288,15 @@
                     accept="image/*"
                     class="file-input file-input-bordered file-input-sm file-input-ghost w-full text-xs"
                     bind:this={refImageInputs[i]}
-                    on:change={(e) => onRefImageFile(e, i)}
+                    onchange={(e) => onRefImageFile(e, i)}
                   />
                   {#if rimg.preview}
                     <div class="relative mt-2">
-                      <img src={rimg.preview} alt={`ref image ${i + 1}`} class="w-full h-24 object-cover rounded" />
+                      <img src={rimg.preview} alt={`ref ${i + 1}`} class="w-full h-24 object-cover rounded" />
                       <button
                         type="button"
                         class="btn btn-circle btn-xs btn-error absolute top-1 right-1"
-                        on:click={() => removeRefImage(i)}
+                        onclick={() => removeRefImage(i)}
                         aria-label="Remove"
                       >✕</button>
                     </div>
@@ -1297,7 +1308,7 @@
         {/if}
         
         <div class="card-actions justify-end mt-6">
-          <button type="submit" class="btn btn-primary btn-lg" disabled={submitting || !isFormValid}>
+          <button type="submit" class="btn btn-primary btn-lg" disabled={submitting || clipBusy || resolvingUrl || !isFormValid}>
             {#if submitting}
               <span class="loading loading-spinner"></span>
               {$_('common.uploading')}...

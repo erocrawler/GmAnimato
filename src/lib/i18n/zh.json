@@ -77,7 +77,7 @@
         "description": "发布到视频库"
       }
     },
-    "footer": "GmAnimato — 图像转视频生成器 © 2025",
+    "footer": "GmAnimato — 图像转视频生成器 © 2026",
     "agentsLink": "给 AI Agent"
   },
   "auth": {
@@ -90,9 +90,15 @@
       "enterUsername": "输入用户名",
       "enterPassword": "输入密码",
       "button": "登录",
+      "or": "或",
       "noAccount": "还没有账户？",
       "signInWith": "使用GmGard登录",
       "registrationDisabled": "当前禁止注册"
+    },
+    "gmgard": {
+      "title": "正在跳转到 GmGard...",
+      "description": "请稍候，正在跳转到 GmGard 进行身份验证。",
+      "button": "继续前往 GmGard"
     },
     "register": {
       "title": "创建账户",
@@ -171,7 +177,8 @@
       "completedUnpublished": "已完成未发布",
       "failed": "失败",
       "asc": "升序",
-      "desc": "降序"
+      "desc": "降序",
+      "clear": "清除筛选"
     },
     "empty": {
       "title": "还没有视频",
@@ -192,7 +199,12 @@
       "delete": "删除",
       "retry": "重试",
       "viewDetails": "查看详情",
-      "deleteConfirm": "确定要删除此视频吗？"
+      "deleteConfirm": "确定要删除此视频吗？",
+      "deleteError": "删除视频失败"
+    },
+    "layout": {
+      "grid": "网格视图",
+      "compact": "紧凑视图"
     },
     "deleted": "此视频已被删除"
   },
@@ -206,6 +218,7 @@
     "prompt": "提示词",
     "noPrompt": "未提供提示词",
     "relaySegments": "接力片段：",
+    "tags": "标签",
     "moreVideos": "更多视频",
     "actions": "操作",
     "like": "喜欢",
@@ -546,7 +559,12 @@
     "quotaCost": "此视频消耗 {cost} 个积分",
     "quotaCostAction": "消耗 {cost} 个积分",
     "quotaCostHint": "本次消耗 {cost} 个积分 · 剩余 {remaining} / 共 {limit}",
-    "quotaNoAccess": "无配额 — 赞助后解锁"
+    "quotaNoAccess": "无配额 — 赞助后解锁",
+    "autoSave": {
+      "saving": "保存中...",
+      "saved": "已保存",
+      "failed": "保存失败"
+    }
   },
   "users": {
     "username": "用户名"
@@ -637,7 +655,10 @@
       "deletedModel": "此模型已删除（仅供历史视频参考）",
       "groupI2V": "I2V (单图像)",
       "groupFL2V": "FL2V (两张图像)",
+      "groupRef2V": "Ref2V (参考生成)",
       "groupOther": "其他 / 未分配",
+      "backToAdmin": "返回管理后台",
+      "userFilterPlaceholder": "按用户名筛选",
       "total": "总计：{count} 个视频",
       "noVideos": "未找到视频",
       "deleteConfirm": "删除来自 {username} 的视频?此操作无法撤销。",
@@ -742,7 +763,7 @@
       "confirmTitle": "确认赞助领取",
       "confirmDescription": "请验证您的赞助者信息：",
       "confirmTier": "等级：",
-      "confirmBenefit": "您将获得 <strong>{role}</strong> 角色及相应的每日配额。",
+      "confirmBenefit": "您将获得 {role} 角色及相应的每日配额。",
       "confirmNoRole": "此赞助等级未配置提供额外福利。不会应用任何角色或配额更改。",
       "confirmButton": "确认并领取",
       "claiming": "领取中...",

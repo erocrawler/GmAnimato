@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
 import { claimLocalJob, getAdminSettings, updateVideo } from '$lib/db';
@@ -29,7 +30,9 @@ export const GET: RequestHandler = async ({ request }) => {
     }
 
     const provided = (request.headers.get('x-worker-secret') ?? request.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '');
-    if (!provided || provided !== workerSecret) {
+    const providedBuf = Buffer.from(provided, 'utf8');
+    const secretBuf = Buffer.from(workerSecret, 'utf8');
+    if (!provided || providedBuf.length !== secretBuf.length || !crypto.timingSafeEqual(providedBuf, secretBuf)) {
       return new Response(
         JSON.stringify({ error: 'Unauthorized' }),
         { status: 401, headers: { 'Content-Type': 'application/json' } }

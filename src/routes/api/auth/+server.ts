@@ -1,8 +1,16 @@
+import crypto from 'node:crypto';
 import type { RequestHandler } from '@sveltejs/kit';
 import { authenticateUser, registerUser } from '$lib/auth';
 import { validateUser, formatValidationErrors } from '$lib/validation';
 import { getAdminSettings, createSession } from '$lib/db';
-import { authRateLimiter } from '$lib/rateLimit';
+import { authRateLimiter, authIpRateLimiter, loginLockout } from '$lib/rateLimit';
+
+function constantTimeEqualString(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 import {
   generateJWT,
   generateSessionToken,
@@ -12,15 +20,24 @@ import {
 } from '$lib/session';
 
 const MIN_PASSWORD_LENGTH = 6;
+const MAX_PASSWORD_BYTES = 72;
 
 export const POST: RequestHandler = async ({ request, cookies, getClientAddress }) => {
   let ip = 'unknown';
   try { ip = getClientAddress(); } catch { /* no address available */ }
-  const body = await request.json();
-  const action = body.action as string | undefined; // 'login' or 'register'
-  const username = body.username as string | undefined;
-  const password = body.password as string | undefined;
-  const email = body.email as string | undefined;
+  let body: any;
+  try {
+    body = await request.json();
+  } catch {
+    return new Response(
+      JSON.stringify({ error: 'Invalid JSON body', errorCode: 'invalid_json' }),
+      { status: 400, headers: { 'Content-Type': 'application/json' } }
+    );
+  }
+  const action = body?.action as string | undefined; // 'login' or 'register'
+  const username = body?.username as string | undefined;
+  const password = body?.password as string | undefined;
+  const email = body?.email as string | undefined;
 
   if (!action || !username || !password) {
     return new Response(
@@ -38,22 +55,38 @@ export const POST: RequestHandler = async ({ request, cookies, getClientAddress 
     );
   }
 
-  const limit = authRateLimiter.consume(`${ip}|${username.toLowerCase()}`);
-  if (!limit.allowed) {
+  const userKey = `${ip}|${username.toLowerCase()}`;
+  const ipLimit = authIpRateLimiter.consume(ip);
+  const limit = authRateLimiter.consume(userKey);
+  if (!ipLimit.allowed || !limit.allowed) {
+    const retryAfter = !ipLimit.allowed
+      ? ipLimit.retryAfterSeconds
+      : !limit.allowed
+        ? limit.retryAfterSeconds
+        : 1;
     return new Response(
       JSON.stringify({ error: 'Too many attempts, try again later', errorCode: 'rate_limited' }),
-      { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': String(limit.retryAfterSeconds) } }
+      { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': String(retryAfter) } }
     );
   }
 
   if (action === 'login') {
+    const lockedSec = loginLockout.lockedFor(userKey);
+    if (lockedSec > 0) {
+      return new Response(
+        JSON.stringify({ error: 'Too many failed login attempts, try again later', errorCode: 'account_locked' }),
+        { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': String(lockedSec) } }
+      );
+    }
     const user = await authenticateUser(username, password);
     if (!user) {
+      loginLockout.recordFailure(userKey);
       return new Response(JSON.stringify({ error: 'Invalid credentials', errorCode: 'invalid_credentials' }), {
         status: 401,
         headers: { 'Content-Type': 'application/json' },
       });
     }
+    loginLockout.recordSuccess(userKey);
 
     if (JWT_ENABLED) {
       // Generate short-lived JWT (30 min) for API access
@@ -118,7 +151,7 @@ export const POST: RequestHandler = async ({ request, cookies, getClientAddress 
     // Validate passcode if configured
     if (settings.registrationPasscode) {
       const passcode = body.passcode as string | undefined;
-      if (!passcode || passcode !== settings.registrationPasscode) {
+      if (!passcode || !constantTimeEqualString(passcode, settings.registrationPasscode)) {
         return new Response(JSON.stringify({ error: 'Invalid registration passcode', errorCode: 'invalid_passcode' }), {
           status: 403,
           headers: { 'Content-Type': 'application/json' },
@@ -130,6 +163,12 @@ export const POST: RequestHandler = async ({ request, cookies, getClientAddress 
     if (password.length < MIN_PASSWORD_LENGTH) {
       return new Response(
         JSON.stringify({ error: 'Password must be at least 6 characters', errorCode: 'password_too_short' }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (Buffer.byteLength(password, 'utf8') > MAX_PASSWORD_BYTES) {
+      return new Response(
+        JSON.stringify({ error: 'Password must be at most 72 bytes', errorCode: 'password_too_long' }),
         { status: 400, headers: { 'Content-Type': 'application/json' } }
       );
     }

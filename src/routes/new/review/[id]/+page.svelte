@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from "svelte";
+  import { onMount, onDestroy, untrack } from "svelte";
   import { goto } from "$app/navigation";
   import { _, locale } from "svelte-i18n";
   import { normalizeLocale } from "$lib/locale";
@@ -21,26 +21,32 @@
   import ReviewEnhanceModal from "$lib/components/review/ReviewEnhanceModal.svelte";
   import ReviewRef2vPresets from "$lib/components/review/ReviewRef2vPresets.svelte";
 
-  export let data: any;
-  let entry = data.entry as any;
-  let sponsorUrl = data.sponsorUrl || "";
+  let { data }: { data: any } = $props();
+
+  const initialData = untrack(() => data);
+  const initialEntry = initialData.entry as any;
+
+  let entry = $state<any>(initialEntry);
+  const sponsorUrl = $derived<string>(data.sponsorUrl || "");
 
   // On an uploaded entry the prompt IS the work-in-progress draft — it's only
   // editable pre-submission, so restoring entry.prompt restores the draft.
-  let prompt = entry.prompt || "";
+  let prompt = $state<string>(initialEntry.prompt || "");
 
   // Debounced server-side prompt auto-save (1.5s after typing stops). Cancelled
   // before kickoff (timer + AbortController) and the endpoint only accepts
   // 'uploaded' entries, so the submitted prompt can never be clobbered.
   let promptSaveTimer: ReturnType<typeof setTimeout> | undefined;
+  let promptSavedClearTimer: ReturnType<typeof setTimeout> | undefined;
   let promptSaveController: AbortController | undefined;
-  let lastSavedPrompt = entry.prompt || "";
-  let promptAutoSaveDisabled = false;
+  let lastSavedPrompt: string = initialEntry.prompt || "";
+  let promptAutoSaveDisabled = $state(false);
+  let promptSaveStatus = $state<"idle" | "saving" | "saved" | "failed">("idle");
 
   // Ref2V references: available refs (video, standalone audio, then images),
   // tokens present in the prompt, and refs not yet referenced (shown in the
   // "+" picker). A standalone ref audio is always <Audio 1>.
-  $: refItems = (() => {
+  const refItems = $derived.by(() => {
     const ao = entry.additional_options || {};
     const items: { kind: "video" | "audio" | "image"; token: string; url: string; label: string }[] = [];
     if (ao.ref_video_url) {
@@ -53,33 +59,46 @@
       items.push({ kind: "image", token: `<Picture ${i + 1}>`, url: u, label: `Picture ${i + 1}` });
     });
     return items;
-  })();
-  $: referencedTokens = [...prompt.matchAll(/<(Picture|Video|Audio)\s*\d+>/g)].map((m) => m[0]);
-  $: availableRefs = refItems.filter((r) => !referencedTokens.includes(r.token));
+  });
+  const referencedTokens = $derived(
+    [...prompt.matchAll(/<(Picture|Video|Audio)\s*\d+>/g)].map((m) => m[0]),
+  );
+  const availableRefs = $derived(
+    refItems.filter((r) => !referencedTokens.includes(r.token)),
+  );
 
-  let busy = false;
-  let message = "";
-  let newtag = "";
-  let showBusyModal = false;
-  let busyModalMessage = "";
-  let limitType: "user" | "system" | null = null;
+  let busy = $state(false);
+  let message = $state("");
+  let messageType = $state<"info" | "success" | "error">("info");
+  let newtag = $state("");
+  let showBusyModal = $state(false);
+  let busyModalMessage = $state("");
+  let limitType = $state<"user" | "system" | null>(null);
   let pollInterval: ReturnType<typeof setInterval> | null = null;
-  let progressPercentage: number | null = null;
-  let quotaRemaining: number | null = null;
-  let quotaLimit: number | null = null;
-  let quotaLoading = true;
-  let analyzing = false;
-  let showAdvancedSettings = false;
+  let progressPercentage = $state<number | null>(
+    typeof initialEntry.progress_percentage === "number"
+      ? initialEntry.progress_percentage
+      : null,
+  );
+  let quotaRemaining = $state<number | null>(null);
+  let quotaLimit = $state<number | null>(null);
+  let quotaLoading = $state(true);
+  let analyzing = $state(false);
+  let showAdvancedSettings = $state(false);
 
   // MiniMax H3 prompt enhancer — rewrites a simple prompt into the structured
   // format the generation nodes expect, using the CUSTOM_VL endpoint. Runs
   // UI-side only; never part of the job workflow.
-  let enhanceState: "idle" | "loading" | "done" | "error" = "idle";
-  let enhanceError = "";
-  let enhanceResult = "";
+  let enhanceState = $state<"idle" | "loading" | "done" | "error">("idle");
+  let enhanceError = $state("");
+  let enhanceResult = $state("");
+  let enhanceController: AbortController | undefined;
 
   async function enhancePrompt() {
     if (enhanceState === "loading" || !isEditable || !prompt.trim()) return;
+    enhanceController?.abort();
+    const controller = new AbortController();
+    enhanceController = controller;
     enhanceState = "loading";
     enhanceError = "";
     enhanceResult = "";
@@ -87,6 +106,7 @@
       const res = await fetch(`/api/video/${entry.id}/enhance-prompt`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           prompt,
           workflowType: videoWorkflowType,
@@ -94,28 +114,35 @@
           locale: normalizeLocale(get(locale)),
         }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.success && data.enhancedPrompt) {
-        enhanceResult = data.enhancedPrompt;
+      const resData = await res.json().catch(() => ({}));
+      if (res.ok && resData.success && resData.enhancedPrompt) {
+        enhanceResult = resData.enhancedPrompt;
         enhanceState = "done";
-      } else if (data.errorCode === "enhance_unavailable") {
+      } else if (resData.errorCode === "enhance_unavailable") {
         enhanceError = get(_)("review.enhance.errorUnavailable");
         enhanceState = "error";
       } else {
         enhanceError = get(_)("review.enhance.errorMessage", {
-          values: { error: data.error || "unknown" },
+          values: { error: resData.error || "unknown" },
         });
         enhanceState = "error";
       }
     } catch (err) {
+      if ((err as any)?.name === "AbortError") return;
       enhanceError = get(_)("review.enhance.errorMessage", {
         values: { error: String(err) },
       });
       enhanceState = "error";
+    } finally {
+      if (enhanceController === controller) {
+        enhanceController = undefined;
+      }
     }
   }
 
   function closeEnhanceModal() {
+    enhanceController?.abort();
+    enhanceController = undefined;
     enhanceState = "idle";
     enhanceError = "";
     enhanceResult = "";
@@ -127,64 +154,51 @@
   }
 
   // Workflow management - initialize from loaded data
-  let workflows: Workflow[] = data.workflows || [];
-  let selectedWorkflowId: string = "";
-  let loadingWorkflows = false;
+  const workflows = $derived<Workflow[]>(data.workflows || []);
+  let selectedWorkflowId = $state<string>("");
+  let loadingWorkflows = $state(false);
 
   // Detect workflow type based on video mode
-  $: videoWorkflowType = entry.additional_options?.ref2v === true
-    ? "ref2v"
-    : entry.last_image_url
-      ? "fl2v"
-      : "i2v";
+  const videoWorkflowType = $derived(
+    entry.additional_options?.ref2v === true
+      ? "ref2v"
+      : entry.last_image_url
+        ? "fl2v"
+        : "i2v",
+  );
 
   // Filter workflows by type to match the video
-  $: filteredWorkflows = workflows.filter(
-    (w) => w.workflowType === videoWorkflowType,
+  const filteredWorkflows = $derived(
+    workflows.filter((w) => w.workflowType === videoWorkflowType),
   );
 
   // Selected workflow + capability flags (MiniMax H3 uses a different node stack)
-  $: selectedWorkflow =
-    filteredWorkflows.find((w) => w.id === selectedWorkflowId) || null;
+  const selectedWorkflow = $derived(
+    filteredWorkflows.find((w) => w.id === selectedWorkflowId) || null,
+  );
 
   // Ref video duration (seconds) captured at upload time — used to resolve the
   // actual output duration when "follow video duration" is enabled.
-  $: refVideoDurationSec =
-    Number(entry.additional_options?.ref_video_duration) || 0;
-  // Effective output duration: when ref2v follow-duration is on and we know the
-  // ref length, use it (clamped to the tier max — the max allowed output
-  // duration for the user's tier); otherwise the manual picker.
-  $: effectiveVideoDuration =
-    videoWorkflowType === "ref2v" &&
-    ref2vFollowDuration &&
-    refVideoDurationSec > 0
-      ? Math.min(
-          maxAllowedDurationSeconds(hasAdvancedFeatures),
-          Math.max(1, Math.round(refVideoDurationSec)),
-        )
-      : videoDuration;
-
-  // Effective credit cost for the CURRENT selections (workflow base + rules,
-  // inline + `ruleset:` refs). Shared calculator with the kickoff route so the
-  // UI always matches what will be charged.
-  $: selectedWorkflowQuotaCost = selectedWorkflow
-    ? computeWorkflowQuotaCost(selectedWorkflow, {
-        videoDuration: effectiveVideoDuration,
-        videoResolution,
-        loraWeights,
-        hasRefVideo: Boolean(entry?.additional_options?.ref_video_url),
-      }, (data as any).quotaRuleSets ?? {})
-    : 1;
-  $: isMiniMaxSelected = !!selectedWorkflow && isMiniMaxWorkflow(selectedWorkflow);
+  const refVideoDurationSec = $derived(
+    Number(entry.additional_options?.ref_video_duration) || 0,
+  );
+  const isMiniMaxSelected = $derived(
+    !!selectedWorkflow && isMiniMaxWorkflow(selectedWorkflow),
+  );
 
   // MiniMax H3 has no prompt relay / WAN-only features — force them off
-  $: if (isMiniMaxSelected) promptRelayMode = false;
+  $effect(() => {
+    if (isMiniMaxSelected) promptRelayMode = false;
+  });
 
-  const LORA_PRESETS: LoraPreset[] =
+  const LORA_PRESETS = $derived<LoraPreset[]>(
     data.loraPresets && data.loraPresets.length > 0
       ? data.loraPresets
-      : DEFAULT_LORA_PRESETS;
-  const LORA_SETS: Record<string, string[]> = (data as any).loraSets ?? {};
+      : DEFAULT_LORA_PRESETS,
+  );
+  const LORA_SETS = $derived<Record<string, string[]>>(
+    (data as any).loraSets ?? {},
+  );
   const expandedWorkflowLoraIds = (ids: string[] | undefined): string[] => {
     const out: string[] = [];
     const seen = new Set<string>();
@@ -208,16 +222,16 @@
     return out;
   };
 
-  const hasAdvancedFeatures: boolean = data.hasAdvancedFeatures || false;
+  const hasAdvancedFeatures = $derived<boolean>(data.hasAdvancedFeatures || false);
 
   // Check if entry has non-default values (indicating it's a previously saved video)
   // Only used for global settings (iteration/duration/resolution) — LoRA cache is always loaded
   const hasExistingSettings =
-    entry.iteration_steps ||
-    entry.video_duration ||
-    entry.video_resolution ||
-    entry.additional_options?.motion_scale !== undefined ||
-    entry.additional_options?.freelong_blend_strength !== undefined;
+    initialEntry.iteration_steps ||
+    initialEntry.video_duration ||
+    initialEntry.video_resolution ||
+    initialEntry.additional_options?.motion_scale !== undefined ||
+    initialEntry.additional_options?.freelong_blend_strength !== undefined;
 
   // Load global settings from localStorage if no existing settings
   let savedSettings: any = null;
@@ -233,7 +247,7 @@
   }
 
   // LoRA init gate — prevents save reactive from firing before restore completes
-  let loraInitDone = false;
+  let loraInitDone = $state(false);
 
   type IterationSteps = 4 | 6 | 8;
   type VideoDuration = 4 | 6 | 10 | 15;
@@ -241,32 +255,39 @@
   // Aspect ratio for ref2v output. 'video' follows the reference media's own
   // aspect; the rest are fixed presets (MiniMax H3 wants ~0.45-2.2 ratio).
   type Ref2vAspect = "video" | "16:9" | "4:3" | "square" | "3:4" | "9:16";
-  let iterationSteps: IterationSteps =
-    (entry.iteration_steps as IterationSteps) ||
-    (savedSettings?.iterationSteps as IterationSteps) ||
-    4;
-  let videoDuration: VideoDuration =
-    (entry.video_duration as VideoDuration) ||
-    (savedSettings?.videoDuration as VideoDuration) ||
-    4;
-  let videoResolution: VideoResolution =
-    (entry.video_resolution as VideoResolution) ||
-    (savedSettings?.videoResolution as VideoResolution) ||
-    "480p";
-  let ref2vAspect: Ref2vAspect =
-    (entry.additional_options?.ref2v_aspect as Ref2vAspect) ||
-    (savedSettings?.ref2vAspect as Ref2vAspect) ||
-    "video";
+  let iterationSteps = $state<IterationSteps>(
+    (initialEntry.iteration_steps as IterationSteps) ||
+      (savedSettings?.iterationSteps as IterationSteps) ||
+      4,
+  );
+  let videoDuration = $state<VideoDuration>(
+    (initialEntry.video_duration as VideoDuration) ||
+      (savedSettings?.videoDuration as VideoDuration) ||
+      4,
+  );
+  let videoResolution = $state<VideoResolution>(
+    (initialEntry.video_resolution as VideoResolution) ||
+      (savedSettings?.videoResolution as VideoResolution) ||
+      "480p",
+  );
+  let ref2vAspect = $state<Ref2vAspect>(
+    (initialEntry.additional_options?.ref2v_aspect as Ref2vAspect) ||
+      (savedSettings?.ref2vAspect as Ref2vAspect) ||
+      "video",
+  );
   // When enabled, the output video duration follows the reference video's own
   // length (stored at upload time) instead of the fixed 4/6/8/10 presets.
-  let ref2vFollowDuration: boolean =
-    entry.additional_options?.ref2v_follow_duration === true ||
-    savedSettings?.ref2vFollowDuration === true;
-  let motionScale: number | undefined =
-    entry.additional_options?.motion_scale ?? savedSettings?.motionScale; // 0.5 to 2.0
-  let freeLongBlendStrength: number | undefined =
-    entry.additional_options?.freelong_blend_strength ??
-    savedSettings?.freeLongBlendStrength; // 0 to 1
+  let ref2vFollowDuration = $state<boolean>(
+    initialEntry.additional_options?.ref2v_follow_duration === true ||
+      savedSettings?.ref2vFollowDuration === true,
+  );
+  let motionScale = $state<number | undefined>(
+    initialEntry.additional_options?.motion_scale ?? savedSettings?.motionScale,
+  ); // 0.5 to 2.0
+  let freeLongBlendStrength = $state<number | undefined>(
+    initialEntry.additional_options?.freelong_blend_strength ??
+      savedSettings?.freeLongBlendStrength,
+  ); // 0 to 1
 
   const MAX_SEGMENT_FRAMES = 121;
   const MIN_SEGMENT_FRAMES = 9;
@@ -276,16 +297,18 @@
     prompt: string;
     frames: number;
   }
-  let promptRelayMode: boolean =
-    entry.additional_options?.prompt_relay_mode === true
+  let promptRelayMode = $state<boolean>(
+    initialEntry.additional_options?.prompt_relay_mode === true
       ? true
-      : savedSettings?.promptRelayMode === true;
-  let relayGenerating = false;
-  let relayMessage = "";
+      : savedSettings?.promptRelayMode === true,
+  );
+  let relayGenerating = $state(false);
+  let relayMessage = $state("");
+  let relayMessageType = $state<"success" | "error" | "info">("success");
 
   // Total frames for relay timeline — user-controlled, must be 4n+1, tier-limited
-  let totalRelayFrames: number = (() => {
-    const segs = (entry.additional_options as any)?.prompt_relay_segments;
+  let totalRelayFrames = $state<number>((() => {
+    const segs = (initialEntry.additional_options as any)?.prompt_relay_segments;
     if (Array.isArray(segs) && segs.length > 0) {
       const sum = segs.reduce(
         (s: number, seg: any) => s + (Number(seg.frames) || 0),
@@ -300,7 +323,7 @@
       return Number(savedSettings.relayTotalFrames);
     }
     return 81;
-  })();
+  })());
 
   // Initialize relay segments from saved entry or defaults
   // Coerce frames to number to guard against stringified values from localStorage/JSON
@@ -313,12 +336,12 @@
       ),
     }));
   }
-  let relaySegments: RelaySegment[] = (() => {
+  let relaySegments = $state<RelaySegment[]>((() => {
     if (
-      entry.additional_options?.prompt_relay_segments &&
-      Array.isArray(entry.additional_options.prompt_relay_segments)
+      initialEntry.additional_options?.prompt_relay_segments &&
+      Array.isArray(initialEntry.additional_options.prompt_relay_segments)
     ) {
-      return coerceSegments(entry.additional_options.prompt_relay_segments);
+      return coerceSegments(initialEntry.additional_options.prompt_relay_segments);
     }
     // Restore frame layout only (no prompts) from localStorage
     if (
@@ -329,77 +352,130 @@
       return (savedSettings.relaySegmentFrames as number[]).map(f => ({ prompt: "", frames: Math.max(MIN_SEGMENT_FRAMES, Number(f) || MIN_SEGMENT_FRAMES) }));
     }
     return [{ prompt: "", frames: 81 }];
-  })();
+  })());
 
-  $: usedRelayFrames = relaySegments.reduce(
-    (sum, s) => sum + (Number(s.frames) || 0),
-    0,
+  const usedRelayFrames = $derived(
+    relaySegments.reduce((sum, s) => sum + (Number(s.frames) || 0), 0),
   );
-  $: relayFramesValid = usedRelayFrames === totalRelayFrames;
-  $: relaySegmentFramesValid = relaySegments.every(s => s.frames >= MIN_SEGMENT_FRAMES && s.frames <= MAX_SEGMENT_FRAMES);
-  $: relaySegmentPromptsValid = relaySegments.every(s => s.prompt.trim().length > 0);
+  const relayFramesValid = $derived(usedRelayFrames === totalRelayFrames);
+  const relaySegmentFramesValid = $derived(
+    relaySegments.every(
+      (s) => s.frames >= MIN_SEGMENT_FRAMES && s.frames <= MAX_SEGMENT_FRAMES,
+    ),
+  );
+  const relaySegmentPromptsValid = $derived(
+    relaySegments.every((s) => s.prompt.trim().length > 0),
+  );
 
   // Whether a new segment can be added — either there's enough slack, or the last segment
   // has frames to spare (so we can steal the shortfall from it).
-  $: canAddSegment =
+  const canAddSegment = $derived(
     relaySegments.length < 10 &&
-    (() => {
-      const remaining = totalRelayFrames - usedRelayFrames;
-      if (remaining >= MIN_SEGMENT_FRAMES) return true;
-      const lastFrames = relaySegments[relaySegments.length - 1]?.frames ?? 0;
-      const needed = MIN_SEGMENT_FRAMES - remaining; // frames to steal from last segment
-      return lastFrames - needed >= MIN_SEGMENT_FRAMES; // last segment must keep ≥MIN after the steal
-    })();
+      (() => {
+        const remaining = totalRelayFrames - usedRelayFrames;
+        if (remaining >= MIN_SEGMENT_FRAMES) return true;
+        const lastFrames = relaySegments[relaySegments.length - 1]?.frames ?? 0;
+        const needed = MIN_SEGMENT_FRAMES - remaining; // frames to steal from last segment
+        return lastFrames - needed >= MIN_SEGMENT_FRAMES; // last segment must keep ≥MIN after the steal
+      })(),
+  );
 
   // When totalRelayFrames changes, redistribute proportionally
-  // Evaluate eagerly (same formula as $: totalRelayFrames) so it's never undefined
-  let prevTotalRelayFrames: number = totalRelayFrames;
-  $: if (totalRelayFrames !== prevTotalRelayFrames) {
-    const ratio = totalRelayFrames / prevTotalRelayFrames;
-    const adjusted = relaySegments.map((s) => ({
-      ...s,
-      frames: Math.max(MIN_SEGMENT_FRAMES, Math.round(s.frames * ratio)),
-    }));
-    // Fix rounding drift on last segment
-    const drift =
-      totalRelayFrames - adjusted.reduce((sum, s) => sum + s.frames, 0);
-    if (adjusted.length > 0)
-      adjusted[adjusted.length - 1].frames = Math.max(
-        MIN_SEGMENT_FRAMES,
-        adjusted[adjusted.length - 1].frames + drift,
-      );
-    relaySegments = adjusted;
-    prevTotalRelayFrames = totalRelayFrames;
-  }
+  let prevTotalRelayFrames: number = untrack(() => totalRelayFrames);
+  $effect(() => {
+    const currentTotal = totalRelayFrames;
+    if (currentTotal !== prevTotalRelayFrames) {
+      untrack(() => {
+        const ratio = currentTotal / prevTotalRelayFrames;
+        const adjusted = relaySegments.map((s) => ({
+          ...s,
+          frames: Math.max(MIN_SEGMENT_FRAMES, Math.round(s.frames * ratio)),
+        }));
+        // Fix rounding drift on last segment
+        const drift =
+          currentTotal - adjusted.reduce((sum, s) => sum + s.frames, 0);
+        if (adjusted.length > 0) {
+          adjusted[adjusted.length - 1].frames = Math.max(
+            MIN_SEGMENT_FRAMES,
+            adjusted[adjusted.length - 1].frames + drift,
+          );
+        }
+        relaySegments = adjusted;
+        prevTotalRelayFrames = currentTotal;
+      });
+    }
+  });
 
-  $: canUseQuality = hasAdvancedFeatures;
+  const canUseQuality = $derived(hasAdvancedFeatures);
+
+  const initialLoraPresets: LoraPreset[] =
+    initialData.loraPresets && initialData.loraPresets.length > 0
+      ? initialData.loraPresets
+      : DEFAULT_LORA_PRESETS;
 
   // Track enabled state - Default ON + required (lightx2v) forced
-  let loraEnabled: Record<string, boolean> = entry.lora_weights
-    ? Object.fromEntries(
-        LORA_PRESETS.map((lora) => [
-          lora.id,
-          entry.lora_weights?.[lora.id] !== undefined,
-        ]),
-      )
-    : Object.fromEntries(
-        LORA_PRESETS.map((lora) => [
-          lora.id,
-          lora.isConfigurable === false
-            ? true
-            : ((lora as any).defaultEnabled !== undefined
-              ? (lora as any).defaultEnabled
-              : (lora as any).enabled !== undefined
-                ? (lora as any).enabled
-                : true),
-        ]),
-      );
-  let loraWeights: Record<string, number> =
-    entry.lora_weights ||
-    Object.fromEntries(LORA_PRESETS.map((lora) => [lora.id, lora.default]));
+  let loraEnabled = $state<Record<string, boolean>>(
+    initialEntry.lora_weights
+      ? Object.fromEntries(
+          initialLoraPresets.map((lora) => [
+            lora.id,
+            initialEntry.lora_weights?.[lora.id] !== undefined,
+          ]),
+        )
+      : Object.fromEntries(
+          initialLoraPresets.map((lora) => [
+            lora.id,
+            lora.isConfigurable === false
+              ? true
+              : ((lora as any).defaultEnabled !== undefined
+                ? (lora as any).defaultEnabled
+                : (lora as any).enabled !== undefined
+                  ? (lora as any).enabled
+                  : true),
+          ]),
+        ),
+  );
+  let loraWeights = $state<Record<string, number>>(
+    initialEntry.lora_weights ||
+      Object.fromEntries(
+        initialLoraPresets.map((lora) => [lora.id, lora.default]),
+      ),
+  );
+
+  // Effective output duration: when ref2v follow-duration is on and we know the
+  // ref length, use it (clamped to the tier max — the max allowed output
+  // duration for the user's tier); otherwise the manual picker.
+  const effectiveVideoDuration = $derived(
+    videoWorkflowType === "ref2v" &&
+      ref2vFollowDuration &&
+      refVideoDurationSec > 0
+      ? Math.min(
+          maxAllowedDurationSeconds(hasAdvancedFeatures),
+          Math.max(1, Math.round(refVideoDurationSec)),
+        )
+      : videoDuration,
+  );
+
+  // Effective credit cost for the CURRENT selections (workflow base + rules,
+  // inline + `ruleset:` refs). Shared calculator with the kickoff route so the
+  // UI always matches what will be charged.
+  const selectedWorkflowQuotaCost = $derived(
+    selectedWorkflow
+      ? computeWorkflowQuotaCost(
+          selectedWorkflow,
+          {
+            videoDuration: effectiveVideoDuration,
+            videoResolution,
+            loraWeights,
+            hasRefVideo: Boolean(entry?.additional_options?.ref_video_url),
+          },
+          (data as any).quotaRuleSets ?? {},
+        )
+      : 1,
+  );
 
   // Get LoRAs compatible with selected workflow (set: refs expanded)
-  $: filteredLoraPresets =
+  const filteredLoraPresets = $derived(
     selectedWorkflowId && filteredWorkflows.length > 0
       ? (() => {
           const workflow = filteredWorkflows.find(
@@ -411,58 +487,73 @@
           }
           return LORA_PRESETS;
         })()
-      : LORA_PRESETS;
+      : LORA_PRESETS,
+  );
 
   // When workflow changes, load the saved lora settings for that workflow
   // Always read fresh from localStorage — never use a stale snapshot
   // Gated on isEditable: for read-only entries (in_queue/processing/completed) the
   // stored entry.lora_weights are the source of truth — do NOT overwrite them with
   // localStorage prefs (and do NOT pollute localStorage with the entry's weights).
-  $: if (
-    isEditable &&
-    selectedWorkflowId &&
-    filteredLoraPresets &&
-    Array.isArray(filteredLoraPresets) &&
-    filteredLoraPresets.length > 0
-  ) {
-    // Read fresh from localStorage every time
-    let freshAll: Record<string, any> = {};
-    try {
-      const raw = localStorage.getItem("workflow_lora_settings");
-      if (raw) freshAll = JSON.parse(raw);
-    } catch {}
+  $effect(() => {
+    if (
+      typeof window !== "undefined" &&
+      isEditable &&
+      selectedWorkflowId &&
+      Array.isArray(filteredLoraPresets) &&
+      filteredLoraPresets.length > 0
+    ) {
+      const wfId = selectedWorkflowId;
+      const presets = filteredLoraPresets;
+      untrack(() => {
+        // Read fresh from localStorage every time
+        let freshAll: Record<string, any> = {};
+        try {
+          const raw = localStorage.getItem("workflow_lora_settings");
+          if (raw) freshAll = JSON.parse(raw);
+        } catch {}
 
-    const workflowSettings = freshAll[selectedWorkflowId];
+        const workflowSettings = freshAll[wfId];
 
-    const newLoraEnabled: Record<string, boolean> = {};
-    const newLoraWeights: Record<string, number> = {};
+        const newLoraEnabled: Record<string, boolean> = {};
+        const newLoraWeights: Record<string, number> = {};
 
-    filteredLoraPresets.forEach((lora) => {
-      // Required LoRAs (lightx2v on wan22 base) always enabled — cannot be turned off
-      if (lora.isConfigurable === false) {
-        newLoraEnabled[lora.id] = true;
-      } else {
-        const defOn = (lora as any).defaultEnabled !== undefined ? (lora as any).defaultEnabled : ((lora as any).enabled ?? true);
-        newLoraEnabled[lora.id] =
-          workflowSettings?.loraEnabled?.[lora.id] ?? defOn;
-      }
+        presets.forEach((lora) => {
+          // Required LoRAs (lightx2v on wan22 base) always enabled — cannot be turned off
+          if (lora.isConfigurable === false) {
+            newLoraEnabled[lora.id] = true;
+          } else {
+            const defOn = (lora as any).defaultEnabled !== undefined ? (lora as any).defaultEnabled : ((lora as any).enabled ?? true);
+            newLoraEnabled[lora.id] =
+              workflowSettings?.loraEnabled?.[lora.id] ?? defOn;
+          }
 
-      // Use saved weight for this workflow, or lora default
-      newLoraWeights[lora.id] =
-        workflowSettings?.loraWeights?.[lora.id] ?? lora.default;
-    });
+          // Use saved weight for this workflow, or lora default
+          newLoraWeights[lora.id] =
+            workflowSettings?.loraWeights?.[lora.id] ?? lora.default;
+        });
 
-    loraEnabled = newLoraEnabled;
-    loraWeights = newLoraWeights;
-    loraInitDone = true; // Restore complete — allow saving
-  }
+        loraEnabled = newLoraEnabled;
+        loraWeights = newLoraWeights;
+        loraInitDone = true; // Restore complete — allow saving
+      });
+    }
+  });
 
-  $: isEditable =
+  const isEditable = $derived(
     entry.status !== "processing" &&
-    entry.status !== "completed" &&
-    entry.status !== "in_queue" &&
-    entry.status !== "failed" &&
-    entry.status !== "deleted";
+      entry.status !== "completed" &&
+      entry.status !== "in_queue" &&
+      entry.status !== "failed" &&
+      entry.status !== "deleted",
+  );
+
+  function stopPolling() {
+    if (pollInterval) {
+      clearInterval(pollInterval);
+      pollInterval = null;
+    }
+  }
 
   function getDefaultPrompt(nextEntry: any) {
     return nextEntry.prompt || "";
@@ -484,7 +575,6 @@
     const shouldSyncPrompt = !prompt && shouldRefreshPrompt(nextEntry);
 
     entry = nextEntry;
-    data = { ...data, entry: nextEntry };
     tags.set(
       (nextEntry.tags || []).map((value: string, index: number) => ({
         id: `${nextEntry.id}-${index}-${value}`,
@@ -512,6 +602,7 @@
       // status endpoint every 5s for an entry that is simply awaiting edit.
       entry.status === "uploaded"
     ) {
+      stopPolling();
       return; // Stop polling once the entry is no longer in flight
     }
 
@@ -519,12 +610,12 @@
       const res = await fetch(`/api/video/${entry.id}/status`);
       if (res.ok) {
         const statusData = await res.json();
-        console.log("Status poll result:", statusData);
 
         // Update entry status from server response
+        const nextStatus = statusData.status || entry.status;
         entry = {
           ...entry,
-          status: statusData.status || entry.status,
+          status: nextStatus,
           validation_metadata: {
             ...(entry.validation_metadata || {}),
             revalidation_status: statusData.revalidation_status,
@@ -540,8 +631,17 @@
           progressPercentage = null;
         }
 
+        if (
+          nextStatus === "completed" ||
+          nextStatus === "failed" ||
+          nextStatus === "deleted" ||
+          nextStatus === "uploaded"
+        ) {
+          stopPolling();
+        }
+
         // If job is completed, redirect to videos page
-        if (statusData.status === "completed") {
+        if (nextStatus === "completed") {
           await goto(`/videos/${entry.id}?returnTo=/videos`);
         }
       }
@@ -569,6 +669,7 @@
           /^\s*(<\!DOCTYPE|<html)/i.test(rawError);
 
         if (isHtmlResponse) {
+          messageType = "error";
           message = get(_)("review.analysisFailed", {
             values: { error: "connection timed out" },
           });
@@ -582,6 +683,7 @@
           // Keep text fallback for non-JSON responses.
         }
 
+        messageType = "error";
         if (payload.errorCode === "analysis_unavailable") {
           message = get(_)("review.analysisUnavailable");
         } else {
@@ -602,8 +704,10 @@
         if (payload.entry) {
           applyEntryUpdate(payload.entry);
         }
+        messageType = "success";
         message = get(_)("review.analysisSuccess");
       } else {
+        messageType = "error";
         if (payload.errorCode === "analysis_unavailable") {
           message = get(_)("review.analysisUnavailable");
         } else {
@@ -614,6 +718,7 @@
         }
       }
     } catch (error) {
+      messageType = "error";
       message = get(_)("review.analysisFailed", {
         values: { error: String(error) },
       });
@@ -630,16 +735,17 @@
 
       if (res.ok) {
         const result = await res.json();
+        messageType = "success";
         message = get(_)("review.jobResubmitted");
         // Update status from server response
         if (result.status) {
-          entry = { ...entry, status: result.status, job_id: result.job_id };
+          entry = { ...entry, status: result.status };
         } else {
           entry = { ...entry, status: "in_queue" };
         }
         pollStatus();
         if (!pollInterval) {
-          pollInterval = setInterval(pollStatus, 10000);
+          pollInterval = setInterval(pollStatus, 5000);
         }
       } else {
         const rawError = await res.text().catch(() => "");
@@ -650,15 +756,15 @@
           // Keep text fallback for non-JSON timeout/proxy responses.
         }
         const t = get(_);
-        alert(
-          t("review.failedToRetry", {
-            values: { error: error.error || "Unknown error" },
-          }),
-        );
+        messageType = "error";
+        message = t("review.failedToRetry", {
+          values: { error: error.error || "Unknown error" },
+        });
       }
     } catch (err) {
       console.error("Failed to retry generation:", err);
-      alert(get(_)("review.failedToRetry", { values: { error: String(err) } }));
+      messageType = "error";
+      message = get(_)("review.failedToRetry", { values: { error: String(err) } });
     }
   }
 
@@ -680,13 +786,16 @@
         } else {
           entry = { ...entry, status: "uploaded" };
         }
+        messageType = "success";
         message = get(_)("review.reopened");
       } else {
+        messageType = "error";
         message = get(_)("review.reopenFailed", {
           values: { error: payload.error || "unknown" },
         });
       }
     } catch (err) {
+      messageType = "error";
       message = get(_)("review.reopenFailed", {
         values: { error: String(err) },
       });
@@ -711,15 +820,18 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ totalFrames: totalRelayFrames, locale: normalizeLocale(get(locale)) }),
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        prompt = data.globalPrompt || prompt;
-        relaySegments = data.segments;
+      const resData = await res.json();
+      if (res.ok && resData.success) {
+        prompt = resData.globalPrompt || prompt;
+        relaySegments = resData.segments;
+        relayMessageType = "success";
         relayMessage = get(_)("review.relay.aiSuccess");
       } else {
+        relayMessageType = "error";
         relayMessage = get(_)("review.relay.aiError");
       }
     } catch (err) {
+      relayMessageType = "error";
       relayMessage = get(_)("review.relay.aiError");
     } finally {
       relayGenerating = false;
@@ -808,51 +920,71 @@
   });
 
   onDestroy(() => {
-    if (pollInterval) {
-      clearInterval(pollInterval);
-    }
+    stopPolling();
     if (promptSaveTimer) {
       clearTimeout(promptSaveTimer);
     }
+    if (promptSavedClearTimer) {
+      clearTimeout(promptSavedClearTimer);
+    }
     if (promptSaveController) {
       promptSaveController.abort();
+    }
+    if (enhanceController) {
+      enhanceController.abort();
     }
   });
 
   // Auto-save the prompt to the server (debounced) while editable. The debounce
   // resets on every keystroke; after 1.5s of inactivity the current prompt is
-  // persisted via /api/video/update. Guard on lastSavedPrompt prevents both
-  // pointless re-saves and the reschedule loop (the timer's own assignment
-  // re-triggers this statement once, then settles).
-  $: if (typeof window !== "undefined" && isEditable && !promptAutoSaveDisabled && prompt !== lastSavedPrompt) {
-    if (promptSaveTimer) clearTimeout(promptSaveTimer);
-    if (promptSaveController) promptSaveController.abort();
-    promptSaveTimer = setTimeout(async () => {
-      const text = prompt;
-      if (text === lastSavedPrompt || promptAutoSaveDisabled) return;
-      lastSavedPrompt = text;
-      const controller = new AbortController();
-      promptSaveController = controller;
-      try {
-        await fetch(`/api/video/update`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: entry.id, prompt: text }),
-          signal: controller.signal,
-        });
-      } catch (err) {
-        if ((err as any)?.name !== "AbortError") {
-          console.error("Failed to save prompt:", err);
+  // persisted via /api/video/update. Guard on lastSavedPrompt prevents pointless
+  // re-saves.
+  $effect(() => {
+    if (
+      typeof window !== "undefined" &&
+      isEditable &&
+      !promptAutoSaveDisabled &&
+      prompt !== lastSavedPrompt
+    ) {
+      const currentPrompt = prompt;
+      if (promptSaveTimer) clearTimeout(promptSaveTimer);
+      if (promptSavedClearTimer) clearTimeout(promptSavedClearTimer);
+      if (promptSaveController) promptSaveController.abort();
+      promptSaveTimer = setTimeout(async () => {
+        if (currentPrompt === lastSavedPrompt || promptAutoSaveDisabled) return;
+        const controller = new AbortController();
+        promptSaveController = controller;
+        promptSaveStatus = "saving";
+        try {
+          const res = await fetch(`/api/video/update`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id: entry.id, prompt: currentPrompt }),
+            signal: controller.signal,
+          });
+          if (res.ok) {
+            lastSavedPrompt = currentPrompt;
+            promptSaveStatus = "saved";
+            promptSavedClearTimer = setTimeout(() => {
+              if (promptSaveStatus === "saved") promptSaveStatus = "idle";
+            }, 3000);
+          } else {
+            promptSaveStatus = "failed";
+          }
+        } catch (err) {
+          if ((err as any)?.name !== "AbortError") {
+            console.error("Failed to save prompt:", err);
+            promptSaveStatus = "failed";
+          }
+        } finally {
+          if (promptSaveController === controller) promptSaveController = undefined;
         }
-      } finally {
-        if (promptSaveController === controller) promptSaveController = undefined;
-      }
-    }, 1500);
-  }
+      }, 1500);
+    }
+  });
 
   // Automatically save settings to localStorage whenever any setting changes
-  // Access variables first to ensure Svelte tracks them
-  $: settings = {
+  const settings = $derived({
     iterationSteps,
     videoDuration,
     videoResolution,
@@ -865,46 +997,51 @@
     // Save frame layout only — prompts are content, not settings
     relaySegmentFrames: relaySegments.map(s => s.frames),
     relayTotalFrames: totalRelayFrames,
-  };
+  });
 
   // Save global settings to localStorage whenever they change
   // Only save when editable — don't overwrite preferences while a job is processing
-  $: if (typeof window !== "undefined" && isEditable) {
-    try {
-      localStorage.setItem(
-        "video_generation_settings",
-        JSON.stringify(settings),
-      );
-    } catch (err) {
-      console.error("Failed to save settings to localStorage:", err);
+  $effect(() => {
+    if (typeof window !== "undefined" && isEditable) {
+      const serialized = JSON.stringify(settings);
+      try {
+        localStorage.setItem("video_generation_settings", serialized);
+      } catch (err) {
+        console.error("Failed to save settings to localStorage:", err);
+      }
     }
-  }
+  });
 
   // Save per-workflow lora settings to localStorage
   // Gated by loraInitDone to prevent overwriting saved data with defaults before restore completes
-  $: if (typeof window !== "undefined" && selectedWorkflowId && loraInitDone) {
-    try {
-      // Load existing workflow lora settings
-      const saved = localStorage.getItem("workflow_lora_settings");
-      const allSettings = saved ? JSON.parse(saved) : {};
+  $effect(() => {
+    if (typeof window !== "undefined" && selectedWorkflowId && loraInitDone) {
+      const wfId = selectedWorkflowId;
+      const enabledSnapshot = { ...loraEnabled };
+      const weightsSnapshot = { ...loraWeights };
+      try {
+        // Load existing workflow lora settings
+        const saved = localStorage.getItem("workflow_lora_settings");
+        const allSettings = saved ? JSON.parse(saved) : {};
 
-      // Update settings for current workflow
-      allSettings[selectedWorkflowId] = {
-        loraEnabled,
-        loraWeights,
-      };
+        // Update settings for current workflow
+        allSettings[wfId] = {
+          loraEnabled: enabledSnapshot,
+          loraWeights: weightsSnapshot,
+        };
 
-      localStorage.setItem(
-        "workflow_lora_settings",
-        JSON.stringify(allSettings),
-      );
-    } catch (err) {
-      console.error(
-        "Failed to save workflow lora settings to localStorage:",
-        err,
-      );
+        localStorage.setItem(
+          "workflow_lora_settings",
+          JSON.stringify(allSettings),
+        );
+      } catch (err) {
+        console.error(
+          "Failed to save workflow lora settings to localStorage:",
+          err,
+        );
+      }
     }
-  }
+  });
 
   function updateLoraWeight(id: string, value: number) {
     const preset = LORA_PRESETS.find((p) => p.id === id);
@@ -960,7 +1097,7 @@
     states: { tags },
     helpers: { addTag },
   } = createTagsInput({
-    defaultTags: entry.tags || [],
+    defaultTags: initialEntry.tags || [],
     unique: true,
     trim: true,
   });
@@ -974,17 +1111,17 @@
   }
 
   let lastAppliedEntrySnapshot = JSON.stringify({
-    status: entry.status,
-    tags: entry.tags || [],
-    suggested_prompts: entry.suggested_prompts || [],
-    prompt: entry.prompt || "",
-    is_nsfw: entry.is_nsfw,
-    is_photo_realistic: entry.is_photo_realistic,
-    validation_metadata: entry.validation_metadata || null,
-    progress_percentage: entry.progress_percentage ?? null,
+    status: initialEntry.status,
+    tags: initialEntry.tags || [],
+    suggested_prompts: initialEntry.suggested_prompts || [],
+    prompt: initialEntry.prompt || "",
+    is_nsfw: initialEntry.is_nsfw,
+    is_photo_realistic: initialEntry.is_photo_realistic,
+    validation_metadata: initialEntry.validation_metadata || null,
+    progress_percentage: initialEntry.progress_percentage ?? null,
   });
 
-  $: {
+  $effect(() => {
     const nextEntry = data.entry;
     const nextSnapshot = JSON.stringify({
       status: nextEntry?.status,
@@ -999,9 +1136,9 @@
 
     if (nextEntry && nextSnapshot !== lastAppliedEntrySnapshot) {
       lastAppliedEntrySnapshot = nextSnapshot;
-      applyEntryUpdate(nextEntry);
+      untrack(() => applyEntryUpdate(nextEntry));
     }
-  }
+  });
 
   // Stop any pending/in-flight prompt auto-save before kickoff so a stale
   // editor snapshot can't overwrite the just-submitted prompt. Resume (with a
@@ -1053,6 +1190,7 @@
         }
         if (!(prompt || "").trim()) {
           busy = false;
+          messageType = "error";
           message = t("review.errors.emptyPrompt");
           return;
         }
@@ -1144,8 +1282,10 @@
           limitType = "system";
           busyModalMessage = t("review.serverBusy.highDemand");
         } else if (j.errorCode === "empty_prompt") {
+          messageType = "error";
           message = t("review.errors.emptyPrompt");
         } else {
+          messageType = "error";
           message = t("review.failedToSubmit", {
             values: { error: j.error || "unknown" },
           });
@@ -1158,6 +1298,7 @@
 
       const j = await res.json();
       if (j.success) {
+        messageType = "success";
         message = t("review.jobSubmitted");
         // Update local entry with the returned video data
         if (j.video) {
@@ -1169,6 +1310,7 @@
         // navigate to user's videos or detail page
         await goto("/videos");
       } else {
+        messageType = "error";
         message = t("review.failedToSubmit", {
           values: { error: j.error || "unknown" },
         });
@@ -1177,12 +1319,27 @@
         resumePromptAutoSave();
       }
     } catch (err) {
+      messageType = "error";
       message = "Error: " + String(err);
       // Network/parse error — entry may still be editable, resume auto-save.
       resumePromptAutoSave();
     } finally {
       busy = false;
     }
+  }
+
+  function openSponsorModal() {
+    limitType = "user";
+    const limit = quotaLimit ?? 0;
+    const remaining = quotaRemaining ?? 0;
+    busyModalMessage = get(_)("review.quotaLimit.exceeded", {
+      values: {
+        limit,
+        used: Math.max(0, limit - remaining),
+        cost: selectedWorkflowQuotaCost,
+      },
+    });
+    showBusyModal = true;
   }
 
   async function deleteVideo() {
@@ -1198,10 +1355,12 @@
       if (res.ok) {
         await goto("/videos");
       } else {
-        alert("Failed to delete video");
+        messageType = "error";
+        message = get(_)("videos.actions.deleteError");
       }
     } catch (err) {
-      alert("Error deleting video: " + err);
+      messageType = "error";
+      message = get(_)("videos.actions.deleteError");
     }
   }
 </script>
@@ -1222,24 +1381,41 @@
     </div>
   </div>
 
-  {#if (entry.status === "processing" || entry.status === "in_queue") && progressPercentage !== null}
+  {#if entry.status === "processing" || entry.status === "in_queue"}
     <div class="alert alert-info shadow-lg mb-6">
       <div class="flex flex-col w-full gap-2">
-        <div class="flex justify-between items-center">
-          <span class="font-semibold">{$_("review.processing")}</span>
-          <span class="text-sm">{progressPercentage.toFixed(1)}%</span>
+        <div class="flex justify-between items-center gap-3">
+          <div class="flex items-center gap-2">
+            <span class="loading loading-spinner loading-sm"></span>
+            <span class="font-semibold">
+              {entry.status === "in_queue"
+                ? $_("review.queued")
+                : $_("review.processing")}
+            </span>
+          </div>
+          {#if progressPercentage !== null}
+            <span class="text-sm">{progressPercentage.toFixed(1)}%</span>
+          {/if}
         </div>
-        <progress
-          class="progress progress-primary w-full"
-          value={progressPercentage}
-          max="100"
-        ></progress>
+        {#if progressPercentage !== null}
+          <progress
+            class="progress progress-primary w-full"
+            value={progressPercentage}
+            max="100"
+          ></progress>
+        {/if}
       </div>
     </div>
   {/if}
 
   {#if message}
-    <div class="alert alert-info shadow-lg mb-6">
+    <div
+      class="alert shadow-lg mb-6 {messageType === 'error'
+        ? 'alert-error'
+        : messageType === 'success'
+          ? 'alert-success'
+          : 'alert-info'}"
+    >
       <svg
         xmlns="http://www.w3.org/2000/svg"
         fill="none"
@@ -1279,11 +1455,20 @@
   <div class="card bg-base-100 shadow-xl">
     <div class="card-body">
       <div class="flex items-center justify-between gap-3">
-        <h2 class="card-title">{$_("review.yourPrompt")}</h2>
+        <div class="flex items-center gap-2.5 flex-wrap">
+          <h2 class="card-title">{$_("review.yourPrompt")}</h2>
+          {#if promptSaveStatus === "saving"}
+            <span class="text-xs opacity-60">{$_("review.autoSave.saving")}</span>
+          {:else if promptSaveStatus === "saved"}
+            <span class="text-xs text-success opacity-80">{$_("review.autoSave.saved")}</span>
+          {:else if promptSaveStatus === "failed"}
+            <span class="text-xs text-error">{$_("review.autoSave.failed")}</span>
+          {/if}
+        </div>
         {#if (videoWorkflowType === "ref2v" || isMiniMaxSelected) && isEditable && !promptRelayMode}
           <button
             class="btn btn-sm btn-outline btn-primary"
-            on:click={enhancePrompt}
+            onclick={enhancePrompt}
             disabled={enhanceState === "loading" || !prompt.trim()}
           >
             {#if enhanceState === "loading"}
@@ -1324,14 +1509,14 @@
             class="btn btn-sm join-item"
             class:btn-primary={!promptRelayMode}
             class:btn-ghost={promptRelayMode}
-            on:click={() => (promptRelayMode = false)}
+            onclick={() => (promptRelayMode = false)}
             disabled={!isEditable}>{$_("review.promptMode.standard")}</button
           >
           <button
             class="btn btn-sm join-item"
             class:btn-primary={promptRelayMode}
             class:btn-ghost={!promptRelayMode}
-            on:click={() => (promptRelayMode = true)}
+            onclick={() => (promptRelayMode = true)}
             disabled={!isEditable}>{$_("review.promptMode.relay")}</button
           >
         </div>
@@ -1368,6 +1553,7 @@
           {hasAdvancedFeatures}
           {relayGenerating}
           {relayMessage}
+          {relayMessageType}
           bind:totalRelayFrames
           bind:relaySegments
           {usedRelayFrames}
@@ -1423,6 +1609,7 @@
         onRetry={retryGeneration}
         onReopen={reopenForEditing}
         onGenerate={generate}
+        onOpenSponsorModal={openSponsorModal}
       />
     </div>
   </div>

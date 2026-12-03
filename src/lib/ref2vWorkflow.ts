@@ -3,7 +3,7 @@ import path from 'path';
 import probe from 'probe-image-size';
 import type { Workflow } from './IDatabase';
 import type { LoraPreset } from './loraPresets';
-import { findNode, getNodeInputs, calculateVideoDimensions, calculateH3TwoStageDimensions, add720pUpscaleNodes } from './workflowUtils';
+import { findNode, getNodeInputs, calculateVideoDimensions, calculateH3TwoStageDimensions, add720pUpscaleNodes, substituteTemplatePlaceholders } from './workflowUtils';
 import { applyH3TwoStage } from './h3TwoStage';
 import { applyH3StyleLoras } from './h3StyleLoras';
 import { probeVideoDimensions, probeModelFrameCount } from './videoValidation';
@@ -71,22 +71,19 @@ export async function buildRef2VWorkflow(params: Ref2VWorkflowParams): Promise<o
   const resolvedTemplatePath = params.workflow?.templatePath || path.resolve('data/minimax_ref2v_template.json.tmpl');
   let template = await fs.readFile(resolvedTemplatePath, 'utf-8');
 
-  // Sanitize and replace placeholders using JSON.stringify to properly escape values
-  // slice(1, -1) removes the outer quotes that JSON.stringify adds.
-  // JSON.stringify(undefined) === undefined, so coerce to '' for optional refs.
-  const quote = (v: string | undefined) => JSON.stringify(v ?? '').slice(1, -1);
-  template = template.replace(/{ref_video_name}/g, quote(params.ref_video_name));
-  template = template.replace(/{ref_video_url}/g, quote(params.ref_video_url));
-  template = template.replace(/{ref_audio_name}/g, quote(params.ref_audio_name));
-  template = template.replace(/{ref_audio_url}/g, quote(params.ref_audio_url));
+  const values: Record<string, string | number> = {
+    ref_video_name: params.ref_video_name ?? '',
+    ref_video_url: params.ref_video_url ?? '',
+    ref_audio_name: params.ref_audio_name ?? '',
+    ref_audio_url: params.ref_audio_url ?? '',
+    input_prompt: params.input_prompt,
+    seed: Math.floor(params.seed),
+  };
   for (let i = 1; i <= MAX_REF_IMAGES; i++) {
-    const name = params.ref_image_names?.[i - 1] ?? '';
-    const url = params.ref_image_urls?.[i - 1] ?? '';
-    template = template.replace(new RegExp(`{ref_image_${i}_name}`, 'g'), JSON.stringify(name).slice(1, -1));
-    template = template.replace(new RegExp(`{ref_image_${i}_url}`, 'g'), JSON.stringify(url).slice(1, -1));
+    values[`ref_image_${i}_name`] = params.ref_image_names?.[i - 1] ?? '';
+    values[`ref_image_${i}_url`] = params.ref_image_urls?.[i - 1] ?? '';
   }
-  template = template.replace(/{input_prompt}/g, JSON.stringify(params.input_prompt).slice(1, -1));
-  template = template.replace(/{seed}/g, String(Math.floor(params.seed))); // Ensure seed is a valid integer
+  template = substituteTemplatePlaceholders(template, values);
 
   const workflow = JSON.parse(template);
 

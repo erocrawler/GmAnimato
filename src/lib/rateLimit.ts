@@ -47,6 +47,10 @@ export class TokenBucketLimiter {
   get size() {
     return this.buckets.size;
   }
+
+  reset() {
+    this.buckets.clear();
+  }
 }
 
 export const PAT_GENERAL_LIMIT_PER_MINUTE = 60;
@@ -125,3 +129,18 @@ export const loginLockout = new FailureLockout();
 /** Password login / register attempts: 10 per minute per client address + username. */
 export const AUTH_LIMIT_PER_MINUTE = 10;
 export const authRateLimiter = new TokenBucketLimiter(AUTH_LIMIT_PER_MINUTE, 60_000);
+
+/** IP-wide auth attempts: 30 per minute across all usernames (blocks password spraying). */
+export const authIpRateLimiter = new TokenBucketLimiter(30, 60_000);
+
+/** Sponsor lookup/claim attempts: 5 per minute per user/IP. */
+export const claimSponsorRateLimiter = new TokenBucketLimiter(5, 60_000);
+
+/** Password change attempts: 5 per minute per user. */
+export const changePasswordRateLimiter = new TokenBucketLimiter(5, 60_000);
+
+/** Expensive VL / prompt-enhance endpoints: 20 per minute per user. */
+export const aiActionRateLimiter = new TokenBucketLimiter(20, 60_000);
+
+/** Sharp image resize endpoint: 120 per minute per client address. */
+export const imageResizeRateLimiter = new TokenBucketLimiter(120, 60_000);

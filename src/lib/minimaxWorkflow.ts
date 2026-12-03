@@ -3,7 +3,7 @@ import path from 'path';
 import probe from 'probe-image-size';
 import type { Workflow } from './IDatabase';
 import type { LoraPreset } from './loraPresets';
-import { findNode, getNodeInputs, calculateVideoDimensions, calculateH3TwoStageDimensions, add720pUpscaleNodes } from './workflowUtils';
+import { findNode, getNodeInputs, calculateVideoDimensions, calculateH3TwoStageDimensions, add720pUpscaleNodes, substituteTemplatePlaceholders } from './workflowUtils';
 import { applyH3TwoStage } from './h3TwoStage';
 import { applyH3StyleLoras } from './h3StyleLoras';
 import { workflowDefaultStep, engineFromTemplatePath } from './workflowCapabilities';
@@ -45,14 +45,15 @@ export async function buildMiniMaxWorkflow(params: MiniMaxWorkflowParams): Promi
   const resolvedTemplatePath = params.workflow?.templatePath || path.resolve('data/minimax_h3.json.tmpl');
   let template = await fs.readFile(resolvedTemplatePath, 'utf-8');
 
-  // Sanitize and replace placeholders using JSON.stringify to properly escape values
-  // slice(1, -1) removes the outer quotes that JSON.stringify adds
-  template = template.replace(/{first_image_name}/g, JSON.stringify(params.first_image_name).slice(1, -1));
-  template = template.replace(/{first_image_url}/g, JSON.stringify(params.first_image_url).slice(1, -1));
-  template = template.replace(/{last_image_name}/g, JSON.stringify(params.last_image_name ?? '').slice(1, -1));
-  template = template.replace(/{last_image_url}/g, JSON.stringify(params.last_image_url ?? '').slice(1, -1));
-  template = template.replace(/{input_prompt}/g, JSON.stringify(params.input_prompt).slice(1, -1));
-  template = template.replace(/{seed}/g, String(Math.floor(params.seed))); // Ensure seed is a valid integer
+  // Single-pass safe placeholder substitution (immune to $'/$& patterns and cross-expansion)
+  template = substituteTemplatePlaceholders(template, {
+    first_image_name: params.first_image_name,
+    first_image_url: params.first_image_url,
+    last_image_name: params.last_image_name ?? '',
+    last_image_url: params.last_image_url ?? '',
+    input_prompt: params.input_prompt,
+    seed: Math.floor(params.seed),
+  });
 
   const workflow = JSON.parse(template);
 

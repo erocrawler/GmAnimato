@@ -1,7 +1,19 @@
 import type { RequestHandler } from '@sveltejs/kit';
 import { error } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
-import { isSafeMediaPath } from '$lib/mediaPath';
+import { isSafeBucketMediaPath } from '$lib/mediaPath';
+
+const SAFE_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/avif', 'image/gif']);
+
+function sanitizeMediaMime(raw: string | null): { contentType: string; forceAttachment: boolean } {
+  const mime = (raw ?? '').split(';', 1)[0].trim().toLowerCase();
+  if (!mime) return { contentType: 'application/octet-stream', forceAttachment: false };
+  if (SAFE_IMAGE_MIMES.has(mime)) return { contentType: mime, forceAttachment: false };
+  if ((mime.startsWith('video/') || mime.startsWith('audio/')) && /^[a-z0-9.+\/-]+$/.test(mime)) {
+    return { contentType: mime, forceAttachment: false };
+  }
+  return { contentType: 'application/octet-stream', forceAttachment: true };
+}
 
 /**
  * Media proxy that maps /media/* to S3_ENDPOINT/*
@@ -23,14 +35,14 @@ export const GET: RequestHandler = async ({ params, request }) => {
       throw error(400, 'Missing image path');
     }
 
-    // Only plain [A-Za-z0-9._-] segments: no traversal, encoding, or query smuggling into the S3 URL.
-    // Same response as a missing object so nothing about the rule leaks.
-    if (!isSafeMediaPath('/media/' + imagePath)) {
+    // Only plain [A-Za-z0-9._-] segments and configured bucket prefix (when S3_BUCKET is set):
+    // no traversal, encoding, cross-bucket access, or query smuggling into the S3 URL.
+    if (!isSafeBucketMediaPath('/media/' + imagePath, env.S3_BUCKET, env.S3_ALLOWED_BUCKETS)) {
       throw error(404, 'Not found');
     }
 
     // Construct the full S3 URL
-    const s3Url = `${s3Endpoint}/${imagePath}`;
+    const s3Url = `${s3Endpoint.replace(/\/+$/, '')}/${imagePath}`;
 
     // Forward Range header if present (for video streaming)
     const rangeHeader = request.headers.get('range');
@@ -49,17 +61,23 @@ export const GET: RequestHandler = async ({ params, request }) => {
     }
 
     // Get content type; the body is streamed through, never buffered in memory
-    const contentType = response.headers.get('content-type') || 'image/jpeg';
+    const { contentType, forceAttachment } = sanitizeMediaMime(
+      response.headers.get('content-type') || 'image/jpeg'
+    );
 
     // Build response headers
     const responseHeaders: HeadersInit = {
       'Content-Type': contentType,
+      'X-Content-Type-Options': 'nosniff',
       'Cache-Control': 'public, max-age=31536000, immutable',
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET',
       'Access-Control-Allow-Headers': 'Range',
       'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges',
     };
+    if (forceAttachment) {
+      responseHeaders['Content-Disposition'] = 'attachment';
+    }
 
     // Forward range-related headers for video streaming
     const contentLength = response.headers.get('content-length');

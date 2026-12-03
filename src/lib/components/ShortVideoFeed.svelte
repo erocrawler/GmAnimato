@@ -25,7 +25,13 @@
 
   let { initialVideos, sortBy, filter, galleryState }: Props = $props();
 
+  // svelte-ignore state_referenced_locally
   let videos = $state<ShortVideo[]>([...initialVideos]);
+
+  $effect(() => {
+    videos = [...initialVideos];
+    activeIndex = 0;
+  });
   let loading = $state(false);
   let hasMore = $state(true);
   let activeIndex = $state(0);
@@ -296,9 +302,10 @@
   // Re-observe when new videos are loaded
   $effect(() => {
     videos; // dependency
-    if (observer && container) {
+    const obs = observer;
+    if (obs && container) {
       container.querySelectorAll('[data-index]').forEach((el) => {
-        observer.observe(el);
+        obs.observe(el);
       });
     }
   });
@@ -398,7 +405,7 @@
       {/if}
 
       <!-- Top-center: New videos banner -->
-      {#if newCount && newCount > 0}
+      {#if newCount && (newCount > 0 || newCount === -1)}
         <div class="pointer-events-auto absolute left-1/2 -translate-x-1/2">
           <button class="btn btn-sm btn-primary gap-2 shadow-lg" onclick={jumpToTop}>
             <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">

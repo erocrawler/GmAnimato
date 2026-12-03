@@ -12,8 +12,15 @@ import {
 import { createVideoEntryForReview } from '$lib/videoEntryCreation';
 import { getAdminSettings } from '$lib/db';
 import { toOriginalUrl } from '$lib/serverImageUrl';
-import { maxAllowedDurationSeconds } from '$lib/mediaLimits';
-import { normalizeMediaRef } from '$lib/mediaPath';
+import { maxAllowedDurationSeconds, MAX_REF_VIDEO_BYTES } from '$lib/mediaLimits';
+import { normalizeMediaRef, isSafeBucketMediaPath } from '$lib/mediaPath';
+
+function sanitizeUploadFilename(raw: string | undefined | null, fallback: string): string {
+  const base = (raw ?? '').split(/[\\/]/).pop()?.trim() ?? '';
+  const cleaned = base.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '');
+  if (!cleaned) return fallback;
+  return cleaned.slice(0, 120);
+}
 
 /**
  * Shared "upload -> draft" logic for the /new form action and POST /api/uploads.
@@ -144,20 +151,16 @@ export async function createDraftFromUploadForm(
         return { error: videoResult.error };
       }
       noteServerDuration(videoResult.durationSec);
-      refVideoUrl = await uploadBufferToS3(videoResult.buffer, videoResult.ext || 'webm');
-      refVideoName = refVideoFile.name || `ref_video.${videoResult.ext || 'webm'}`;
+      const safeVidExt = videoResult.ext || 'webm';
+      refVideoUrl = await uploadBufferToS3(videoResult.buffer, safeVidExt);
+      refVideoName = sanitizeUploadFilename(refVideoFile.name, `ref_video.${safeVidExt}`);
       refVideoHasAudio = videoResult.hasAudio;
     } else if (refVideoUrlInput) {
       // Reused video without local re-encode (default trim). The server fetches
       // and probes whatever URL lands here, so only references to this site's
       // own media proxy are accepted — never an arbitrary external address.
-      // An absolute URL that points at our own /media/ proxy
-      // (e.g. https://animato.gmgard.moe/media/wan/xxx.mp4) is normalised to
-      // the relative /media/... form. The app's /media/ route requires a
-      // session and would 403; the S3 object behind it is publicly readable,
-      // so probing the S3 URL directly works from any host.
       const mediaRef = normalizeMediaRef(refVideoUrlInput);
-      if (!mediaRef) {
+      if (!mediaRef || !isSafeBucketMediaPath(mediaRef, env.S3_BUCKET, env.S3_ALLOWED_BUCKETS)) {
         return {
           error: opts.apiMode
             ? 'ref_video_url must be a /media/... path (use /api/video/resolve-ref to get one)'
@@ -170,12 +173,19 @@ export async function createDraftFromUploadForm(
       refVideoName = 'ref_video.webm';
       try {
         // Resolve /media/ to S3 URL for server-side probing (same logic as src/routes/media/[...path]/+server.ts)
-        const s3Endpoint = env.S3_ENDPOINT;
+        const s3Endpoint = env.S3_ENDPOINT?.replace(/\/+$/, '');
         const mediaPath = mediaRef.slice('/media/'.length);
         const s3Url = s3Endpoint ? `${s3Endpoint}/${mediaPath}` : mediaRef;
-        const mediaResp = await fetch(s3Url);
+        const mediaResp = await fetch(s3Url, { signal: AbortSignal.timeout(15_000) });
         if (mediaResp.ok) {
+          const contentLen = Number(mediaResp.headers.get('content-length'));
+          if (Number.isFinite(contentLen) && contentLen > MAX_REF_VIDEO_BYTES) {
+            return { error: `ref video too large (max ${Math.round(MAX_REF_VIDEO_BYTES / 1024 / 1024)} MB)` };
+          }
           const ab = await mediaResp.arrayBuffer();
+          if (ab.byteLength > MAX_REF_VIDEO_BYTES) {
+            return { error: `ref video too large (max ${Math.round(MAX_REF_VIDEO_BYTES / 1024 / 1024)} MB)` };
+          }
           const buf = Buffer.from(ab);
           const hasAudio = await hasAudioFromBuffer(buf);
           if (hasAudio !== null) refVideoHasAudio = hasAudio;
@@ -208,7 +218,7 @@ export async function createDraftFromUploadForm(
       const imgExt = imgResult.ext || undefined;
       const url = await uploadBufferToS3(imgBuffer, imgExt);
       refImageUrls.push(url);
-      refImageNames.push(imgFile.name || `ref_image_${i}.${imgExt || 'png'}`);
+      refImageNames.push(sanitizeUploadFilename(imgFile.name, `ref_image_${i}.${imgExt || 'png'}`));
     }
 
     // Optional standalone reference audio (≤15s, single clip). Rides the same
@@ -226,7 +236,7 @@ export async function createDraftFromUploadForm(
       }
       const storedExt = audioResult.ext || 'wav';
       refAudioUrl = await uploadBufferToS3(audioResult.buffer, storedExt);
-      const base = (refAudioFile.name || 'ref_audio').replace(/\.[^.]+$/, '');
+      const base = sanitizeUploadFilename(refAudioFile.name, 'ref_audio').replace(/\.[^.]+$/, '') || 'ref_audio';
       refAudioName = `${base}.${storedExt}`;
     }
 

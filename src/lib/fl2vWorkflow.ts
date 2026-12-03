@@ -4,7 +4,7 @@ import probe from 'probe-image-size';
 import type { LoraPreset } from './loraPresets';
 import type { Workflow } from './IDatabase';
 import { normalizeLoraPresets } from './loraPresets';
-import { findNode, getNodeInputs, calculateVideoDimensions, add720pUpscaleNodes, addMotionScaleNode, addFreeLongNode, addPromptRelayNodes, addSageAttentionNodes, DEFAULT_NEGATIVE_PROMPT, type PromptRelaySegment } from './workflowUtils';
+import { findNode, getNodeInputs, calculateVideoDimensions, add720pUpscaleNodes, addMotionScaleNode, addFreeLongNode, addPromptRelayNodes, addSageAttentionNodes, substituteTemplatePlaceholders, DEFAULT_NEGATIVE_PROMPT, type PromptRelaySegment } from './workflowUtils';
 
 interface FL2VWorkflowParams {
   first_image_name: string;
@@ -32,15 +32,16 @@ export async function buildFL2VWorkflow(params: FL2VWorkflowParams): Promise<obj
   const resolvedTemplatePath = params.workflow?.templatePath || path.resolve('data/api_flf2v.json.tmpl');
   let template = await fs.readFile(resolvedTemplatePath, 'utf-8');
 
-  // Sanitize and replace placeholders using JSON.stringify to properly escape values
-  // slice(1, -1) removes the outer quotes that JSON.stringify adds
-  template = template.replace(/{first_image_name}/g, JSON.stringify(params.first_image_name).slice(1, -1));
-  template = template.replace(/{first_image_url}/g, JSON.stringify(params.first_image_url).slice(1, -1));
-  template = template.replace(/{last_image_name}/g, JSON.stringify(params.last_image_name).slice(1, -1));
-  template = template.replace(/{last_image_url}/g, JSON.stringify(params.last_image_url).slice(1, -1));
-  template = template.replace(/{input_prompt}/g, JSON.stringify(params.input_prompt).slice(1, -1));
-  template = template.replace(/{negative_prompt}/g, JSON.stringify(DEFAULT_NEGATIVE_PROMPT).slice(1, -1));
-  template = template.replace(/{seed}/g, String(Math.floor(params.seed))); // Ensure seed is a valid integer
+  // Single-pass safe placeholder substitution (immune to $'/$& patterns and cross-expansion)
+  template = substituteTemplatePlaceholders(template, {
+    first_image_name: params.first_image_name,
+    first_image_url: params.first_image_url,
+    last_image_name: params.last_image_name,
+    last_image_url: params.last_image_url,
+    input_prompt: params.input_prompt,
+    negative_prompt: DEFAULT_NEGATIVE_PROMPT,
+    seed: Math.floor(params.seed),
+  });
 
   const workflow = JSON.parse(template);
   

@@ -25,10 +25,13 @@
 
   const grouped = $derived.by(() => {
     const types = modelTypes || [];
-    const i2v = types.filter((m:any) => m.workflowType === 'i2v');
-    const fl2v = types.filter((m:any) => m.workflowType === 'fl2v');
-    const other = types.filter((m:any) => m.workflowType !== 'i2v' && m.workflowType !== 'fl2v');
-    return { i2v, fl2v, other };
+    const i2v = types.filter((m: any) => m.workflowType === 'i2v');
+    const fl2v = types.filter((m: any) => m.workflowType === 'fl2v');
+    const ref2v = types.filter((m: any) => m.workflowType === 'ref2v');
+    const other = types.filter(
+      (m: any) => m.workflowType !== 'i2v' && m.workflowType !== 'fl2v' && m.workflowType !== 'ref2v'
+    );
+    return { i2v, fl2v, ref2v, other };
   });
 
   function handleToggle(mid: string) {
@@ -61,7 +64,7 @@
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div tabindex="0" class="dropdown-content z-50 menu p-2 shadow-xl bg-base-100 rounded-box w-full min-w-64 max-h-72 overflow-y-auto">
       {#if modelTypes.length === 0}
-        <span class="text-sm opacity-60 px-2 py-1">No models</span>
+        <span class="text-sm opacity-60 px-2 py-1">{$_('admin.videos.noModelTypes')}</span>
       {:else}
         <label class="label cursor-pointer justify-start gap-3 py-1">
           <input type="checkbox" class="checkbox checkbox-sm" checked={selected.length === 0} onchange={() => { if (selected.length > 0) { for (const s of [...selected]) handleToggle(s); } }} />
@@ -69,35 +72,50 @@
         </label>
         <div class="divider my-0 h-1"></div>
         {#if grouped.i2v.length > 0}
-          <div class="text-xs font-semibold opacity-60 px-2 pt-1 pb-0.5">I2V</div>
+          <div class="text-xs font-semibold opacity-60 px-2 pt-1 pb-0.5">{$_('admin.videos.groupI2V')}</div>
           {#each grouped.i2v as mt}
             <label class="label cursor-pointer justify-start gap-3 py-1">
               <input type="checkbox" class="checkbox checkbox-sm" checked={selected.includes(mt.id)} onchange={() => handleToggle(mt.id)} />
               <span class="label-text flex items-center gap-1">
                 {mt.name}
-                {#if mt.isDeleted}<span class="badge badge-error badge-xs">del</span>{:else if !mt.available}<span class="badge badge-warning badge-xs">legacy</span>{/if}
+                {#if mt.isDeleted}<span class="badge badge-error badge-xs">{$_('admin.videos.deleted')}</span>{:else if !mt.available}<span class="badge badge-warning badge-xs">{$_('admin.videos.legacy')}</span>{/if}
               </span>
             </label>
           {/each}
         {/if}
         {#if grouped.fl2v.length > 0}
-          <div class="text-xs font-semibold opacity-60 px-2 pt-2 pb-0.5">FL2V</div>
+          <div class="text-xs font-semibold opacity-60 px-2 pt-2 pb-0.5">{$_('admin.videos.groupFL2V')}</div>
           {#each grouped.fl2v as mt}
             <label class="label cursor-pointer justify-start gap-3 py-1">
               <input type="checkbox" class="checkbox checkbox-sm" checked={selected.includes(mt.id)} onchange={() => handleToggle(mt.id)} />
               <span class="label-text flex items-center gap-1">
                 {mt.name}
-                {#if mt.isDeleted}<span class="badge badge-error badge-xs">del</span>{:else if !mt.available}<span class="badge badge-warning badge-xs">legacy</span>{/if}
+                {#if mt.isDeleted}<span class="badge badge-error badge-xs">{$_('admin.videos.deleted')}</span>{:else if !mt.available}<span class="badge badge-warning badge-xs">{$_('admin.videos.legacy')}</span>{/if}
+              </span>
+            </label>
+          {/each}
+        {/if}
+        {#if grouped.ref2v.length > 0}
+          <div class="text-xs font-semibold opacity-60 px-2 pt-2 pb-0.5">{$_('admin.videos.groupRef2V')}</div>
+          {#each grouped.ref2v as mt}
+            <label class="label cursor-pointer justify-start gap-3 py-1">
+              <input type="checkbox" class="checkbox checkbox-sm" checked={selected.includes(mt.id)} onchange={() => handleToggle(mt.id)} />
+              <span class="label-text flex items-center gap-1">
+                {mt.name}
+                {#if mt.isDeleted}<span class="badge badge-error badge-xs">{$_('admin.videos.deleted')}</span>{:else if !mt.available}<span class="badge badge-warning badge-xs">{$_('admin.videos.legacy')}</span>{/if}
               </span>
             </label>
           {/each}
         {/if}
         {#if grouped.other.length > 0}
-          <div class="text-xs font-semibold opacity-60 px-2 pt-2 pb-0.5">Other</div>
+          <div class="text-xs font-semibold opacity-60 px-2 pt-2 pb-0.5">{$_('admin.videos.groupOther')}</div>
           {#each grouped.other as mt}
             <label class="label cursor-pointer justify-start gap-3 py-1">
               <input type="checkbox" class="checkbox checkbox-sm" checked={selected.includes(mt.id)} onchange={() => handleToggle(mt.id)} />
-              <span class="label-text">{mt.name}</span>
+              <span class="label-text flex items-center gap-1">
+                {mt.name}
+                {#if mt.isDeleted}<span class="badge badge-error badge-xs">{$_('admin.videos.deleted')}</span>{:else if !mt.available}<span class="badge badge-warning badge-xs">{$_('admin.videos.legacy')}</span>{/if}
+              </span>
             </label>
           {/each}
         {/if}

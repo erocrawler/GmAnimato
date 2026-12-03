@@ -1,9 +1,11 @@
 import type { RequestHandler } from '@sveltejs/kit';
 import { getUserById, updateUser, deleteUserSessions, createSession } from '$lib/db';
 import { generateJWT, generateSessionToken, getSessionExpiry, SESSION_COOKIE_OPTIONS, JWT_ENABLED } from '$lib/session';
+import { changePasswordRateLimiter } from '$lib/rateLimit';
 import bcrypt from 'bcrypt';
 
 const SALT_ROUNDS = 10;
+const MAX_PASSWORD_BYTES = 72;
 
 export const POST: RequestHandler = async ({ request, locals, cookies }) => {
   if (!locals.user) {
@@ -13,9 +15,25 @@ export const POST: RequestHandler = async ({ request, locals, cookies }) => {
     });
   }
 
-  const body = await request.json();
-  const currentPassword = body.currentPassword as string | undefined;
-  const newPassword = body.newPassword as string | undefined;
+  const limit = changePasswordRateLimiter.consume(locals.user.id);
+  if (!limit.allowed) {
+    return new Response(JSON.stringify({ error: 'Too many attempts, try again later' }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json', 'Retry-After': String(limit.retryAfterSeconds) },
+    });
+  }
+
+  let body: any;
+  try {
+    body = await request.json();
+  } catch {
+    return new Response(JSON.stringify({ error: 'Invalid JSON body' }), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+  const currentPassword = body?.currentPassword as string | undefined;
+  const newPassword = body?.newPassword as string | undefined;
 
   if (!newPassword) {
     return new Response(
@@ -27,6 +45,12 @@ export const POST: RequestHandler = async ({ request, locals, cookies }) => {
   if (newPassword.length < 6) {
     return new Response(
       JSON.stringify({ error: 'New password must be at least 6 characters' }),
+      { status: 400, headers: { 'Content-Type': 'application/json' } }
+    );
+  }
+  if (Buffer.byteLength(newPassword, 'utf8') > MAX_PASSWORD_BYTES) {
+    return new Response(
+      JSON.stringify({ error: 'New password must be at most 72 bytes' }),
       { status: 400, headers: { 'Content-Type': 'application/json' } }
     );
   }

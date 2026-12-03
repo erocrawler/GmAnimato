@@ -81,7 +81,7 @@ describe('runFfmpeg timeout', () => {
     const tmp = join(dir, 'out.tmp');
     await fs.writeFile(tmp, 'partial');
     const t0 = Date.now();
-    await expect(runFfmpeg(['30'], tmp, { timeoutMs: 150, bin: 'sleep' })).rejects.toBeInstanceOf(FfmpegTimeoutError);
+    await expect(runFfmpeg(['-e', 'setTimeout(() => {}, 30000)'], tmp, { timeoutMs: 150, bin: process.execPath })).rejects.toBeInstanceOf(FfmpegTimeoutError);
     expect(Date.now() - t0).toBeLessThan(5000); // did not wait for the 30s sleep
     await expect(fs.stat(tmp)).rejects.toThrow();
   });
@@ -89,14 +89,14 @@ describe('runFfmpeg timeout', () => {
   it('resolves on exit 0 within the timeout and keeps the output', async () => {
     const tmp = join(dir, 'ok.tmp');
     await fs.writeFile(tmp, 'done');
-    await expect(runFfmpeg(['0'], tmp, { timeoutMs: 5000, bin: 'sleep' })).resolves.toBeUndefined();
+    await expect(runFfmpeg(['-e', ''], tmp, { timeoutMs: 5000, bin: process.execPath })).resolves.toBeUndefined();
     await expect(fs.stat(tmp)).resolves.toBeTruthy();
   });
 
   it('non-zero exit removes tmp and reports stderr tail', async () => {
     const tmp = join(dir, 'bad.tmp');
     await fs.writeFile(tmp, 'x');
-    await expect(runFfmpeg(['-c', 'echo oops >&2; exit 3'], tmp, { timeoutMs: 5000, bin: 'sh' }))
+    await expect(runFfmpeg(['-e', 'console.error("oops"); process.exit(3)'], tmp, { timeoutMs: 5000, bin: process.execPath }))
       .rejects.toThrow(/code 3: oops/);
     await expect(fs.stat(tmp)).rejects.toThrow();
   });

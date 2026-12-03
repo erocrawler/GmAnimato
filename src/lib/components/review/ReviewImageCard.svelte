@@ -3,21 +3,36 @@
   import { melt } from "@melt-ui/svelte";
   import { _ } from "svelte-i18n";
 
-  export let entry: any;
-  export let videoWorkflowType: string;
-  export let isEditable: boolean;
-  export let newtag = "";
-  // melt API bundle (actions + tags store) created by the parent
-  export let meltApi: {
-    root: any;
-    input: any;
-    tag: any;
-    deleteTrigger: any;
-    tags: any;
-  };
-  export let addNewTag: () => void;
+  interface Props {
+    entry: any;
+    videoWorkflowType: string;
+    isEditable: boolean;
+    newtag?: string;
+    // melt API bundle (actions + tags store) created by the parent
+    meltApi: {
+      root: any;
+      input: any;
+      tag: any;
+      deleteTrigger: any;
+      tags: any;
+    };
+    addNewTag: () => void;
+  }
 
-  const { root, input, tag, deleteTrigger, tags } = meltApi;
+  let {
+    entry,
+    videoWorkflowType,
+    isEditable,
+    newtag = $bindable(""),
+    meltApi,
+    addNewTag,
+  }: Props = $props();
+
+  const root = $derived(meltApi.root);
+  const input = $derived(meltApi.input);
+  const tag = $derived(meltApi.tag);
+  const deleteTrigger = $derived(meltApi.deleteTrigger);
+  const tags = $derived(meltApi.tags);
 </script>
 
 <div class="card bg-base-100 shadow-xl">
@@ -123,7 +138,7 @@
         </div>
         <button
           class="btn btn-primary join-item min-h-[3rem]"
-          on:click={addNewTag}
+          onclick={addNewTag}
           disabled={!isEditable}>{$_("review.addTag")}</button
         >
       </div>

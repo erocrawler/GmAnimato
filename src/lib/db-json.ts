@@ -211,7 +211,9 @@ export class JsonFileDatabase implements IDatabase {
   async getPublishedVideos(options?: import('./IDatabase').GetPublishedVideosOptions): Promise<import('./IDatabase').PaginatedVideos> {
     const { page = 1, pageSize = 12, likedBy, excludeId, status, isNsfw, sortBy = 'date', afterValue } = options || {};
     const rows = await this.readAll();
-    let filtered = rows.filter((r) => r.is_published);
+    let filtered = rows.filter(
+      (r) => r.is_published && r.status === 'completed' && !(r.is_nsfw === true && r.is_photo_realistic === true)
+    );
     
     // Filter by liked videos if likedBy is provided
     if (likedBy) {
@@ -876,10 +878,11 @@ export class JsonFileDatabase implements IDatabase {
       id,
       name: id,
       workflowType: undefined,
+      isDeleted: false,
       available: false,
     }));
     if (hasUnassigned) {
-      result.push({ id: 'unassigned', name: 'Unassigned (no model)', workflowType: undefined, available: false });
+      result.push({ id: 'unassigned', name: 'Unassigned (no model)', workflowType: undefined, isDeleted: false, available: false });
     }
     result.sort((a, b) => a.name.localeCompare(b.name));
     return result;

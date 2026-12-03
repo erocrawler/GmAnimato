@@ -11,8 +11,16 @@ export const PUT: RequestHandler = async ({ request, locals, cookies }) => {
     });
   }
 
-  const body = await request.json();
-  const email = body.email as string | undefined;
+  let body: any;
+  try {
+    body = await request.json();
+  } catch {
+    return new Response(JSON.stringify({ error: 'Invalid JSON body' }), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+  const email = body?.email as string | undefined;
 
   // Validate email if provided
   if (email !== undefined && email !== '') {

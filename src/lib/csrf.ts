@@ -37,6 +37,17 @@ export function isCrossSiteFormSubmission(
 ): boolean {
   if (opts.dev) return false; // SvelteKit only enforces this in production
   if (!MUTATING_METHODS.has(req.method.toUpperCase())) return false;
-  if (!isFormContentType(req.headers.get('content-type'))) return false;
-  return req.headers.get('origin') !== serverOrigin;
+  const contentType = req.headers.get('content-type');
+  if (isFormContentType(contentType)) {
+    return req.headers.get('origin') !== serverOrigin;
+  }
+  // Empty/missing Content-Type on a mutating request (e.g. bodyless cross-site POST):
+  // reject if an Origin is sent from another site or Sec-Fetch-Site says cross-site.
+  if (!contentType || !contentType.trim()) {
+    const origin = req.headers.get('origin');
+    if (origin && origin !== serverOrigin) return true;
+    const secFetchSite = req.headers.get('sec-fetch-site')?.toLowerCase();
+    if (secFetchSite === 'cross-site') return true;
+  }
+  return false;
 }

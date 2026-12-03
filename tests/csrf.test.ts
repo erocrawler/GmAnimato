@@ -19,6 +19,13 @@ describe('csrf origin check (replacement for SvelteKit csrf.checkOrigin)', () =>
     expect(isCrossSiteFormSubmission(req('DELETE', { 'content-type': 'text/plain', origin: 'http://animato.example' }), ORIGIN)).toBe(true);
   });
 
+  it('blocks empty content-type requests when Origin is cross-site or Sec-Fetch-Site is cross-site', () => {
+    expect(isCrossSiteFormSubmission(req('POST', { origin: 'https://evil.example' }), ORIGIN)).toBe(true);
+    expect(isCrossSiteFormSubmission(req('POST', { 'sec-fetch-site': 'cross-site' }), ORIGIN)).toBe(true);
+    expect(isCrossSiteFormSubmission(req('POST', { origin: ORIGIN }), ORIGIN)).toBe(false);
+    expect(isCrossSiteFormSubmission(req('POST', { 'sec-fetch-site': 'same-origin' }), ORIGIN)).toBe(false);
+  });
+
   it('allows same-origin forms, JSON bodies and safe methods', () => {
     expect(isCrossSiteFormSubmission(req('POST', { 'content-type': 'multipart/form-data', origin: ORIGIN }), ORIGIN)).toBe(false);
     expect(isCrossSiteFormSubmission(req('POST', { 'content-type': 'application/json', origin: 'https://evil.example' }), ORIGIN)).toBe(false);

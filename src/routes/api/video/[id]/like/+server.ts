@@ -1,5 +1,5 @@
 import type { RequestHandler } from '@sveltejs/kit';
-import { toggleLike } from '$lib/db';
+import { getVideoById, toggleLike } from '$lib/db';
 import { jsonServerError } from '$lib/server/safe-error';
 
 export const POST: RequestHandler = async ({ params, locals }) => {
@@ -17,6 +17,19 @@ export const POST: RequestHandler = async ({ params, locals }) => {
       return new Response(JSON.stringify({ error: 'missing id' }), { 
         status: 400, 
         headers: { 'Content-Type': 'application/json' } 
+      });
+    }
+
+    const existing = await getVideoById(videoId);
+    if (
+      !existing ||
+      !existing.is_published ||
+      existing.status !== 'completed' ||
+      (existing.is_nsfw === true && existing.is_photo_realistic === true)
+    ) {
+      return new Response(JSON.stringify({ error: 'Video not found' }), {
+        status: 404,
+        headers: { 'Content-Type': 'application/json' },
       });
     }
 

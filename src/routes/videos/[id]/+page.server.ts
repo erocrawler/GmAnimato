@@ -1,5 +1,6 @@
 import type { PageServerLoad } from './$types';
 import { getVideoById, getLikeCount, isVideoLikedByUser, getWorkflowById, getAdminSettings } from '$lib/db';
+import { toPublicVideo } from '$lib/publicVideo';
 import { error } from '@sveltejs/kit';
 
 export const load: PageServerLoad = async ({ params, locals }) => {
@@ -30,7 +31,7 @@ export const load: PageServerLoad = async ({ params, locals }) => {
   const settings = await getAdminSettings();
   
   return {
-    video: { ...video, likesCount, isLiked },
+    video: { ...toPublicVideo(video), likesCount, isLiked },
     user: locals.user,
     workflow,
     loraPresets: settings.loraPresets || [],

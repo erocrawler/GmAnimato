@@ -4,6 +4,7 @@ import { getVideoById, getAdminSettings, getWorkflows } from '$lib/db';
 import { normalizeLoraPresets } from '$lib/loraPresets';
 import { normalizeLoraSets } from '$lib/loraSets';
 import { normalizeQuotaRuleSets } from '$lib/quotaRuleSets';
+import { toPublicVideo } from '$lib/publicVideo';
 import { env } from '$env/dynamic/private';
 
 export const load: PageServerLoad = async ({ params, locals }) => {
@@ -28,7 +29,7 @@ export const load: PageServerLoad = async ({ params, locals }) => {
   const workflows = await getWorkflows();
   
   return { 
-    entry, 
+    entry: toPublicVideo(entry), 
     loraPresets: normalizeLoraPresets(adminSettings.loraPresets),
     loraSets: normalizeLoraSets((adminSettings as any).loraSets ?? {}),
     quotaRuleSets: normalizeQuotaRuleSets((adminSettings as any).quotaRuleSets ?? {}),

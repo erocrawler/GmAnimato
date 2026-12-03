@@ -1,6 +1,7 @@
 import type { RequestHandler } from '@sveltejs/kit';
 import { updateUser, getAdminSettings, getSponsorClaimByUsername, createSponsorClaim, deleteSponsorClaim, updateSponsorClaim } from '$lib/db';
 import { env } from '$env/dynamic/private';
+import { claimSponsorRateLimiter } from '$lib/rateLimit';
 
 interface SponsorData {
   fansNickname: string;
@@ -50,6 +51,7 @@ async function fetchSponsorFromCrawler(username: string): Promise<SponsorData | 
         Authorization: `${token}`,
         Accept: 'application/json',
       },
+      signal: AbortSignal.timeout(10_000),
     });
 
     if (!response.ok) {
@@ -72,7 +74,7 @@ async function fetchSponsorFromCrawler(username: string): Promise<SponsorData | 
   }
 }
 
-export const POST: RequestHandler = async ({ request, locals }) => {
+export const POST: RequestHandler = async ({ request, locals, getClientAddress }) => {
   if (!locals.user) {
     return new Response(JSON.stringify({ error: 'Unauthorized' }), {
       status: 401,
@@ -80,8 +82,30 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     });
   }
 
-  const body = (await request.json()) as SponsorClaimRequest;
-  const sponsorUsername = body.username?.trim();
+  const userLimit = claimSponsorRateLimiter.consume(`user:${locals.user.id}`);
+  const ipLimit = claimSponsorRateLimiter.consume(`ip:${getClientAddress?.() ?? 'unknown'}`);
+  if (!userLimit.allowed || !ipLimit.allowed) {
+    const retryAfter = !userLimit.allowed
+      ? userLimit.retryAfterSeconds
+      : !ipLimit.allowed
+        ? ipLimit.retryAfterSeconds
+        : 1;
+    return new Response(JSON.stringify({ error: 'Too many requests' }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json', 'Retry-After': String(retryAfter) },
+    });
+  }
+
+  let body: SponsorClaimRequest;
+  try {
+    body = (await request.json()) as SponsorClaimRequest;
+  } catch {
+    return new Response(JSON.stringify({ error: 'Invalid JSON' }), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+  const sponsorUsername = body?.username?.trim();
 
   if (!sponsorUsername) {
     return new Response(
@@ -207,7 +231,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 /**
  * Confirm sponsor claim and apply role to user
  */
-export const PUT: RequestHandler = async ({ request, locals, cookies }) => {
+export const PUT: RequestHandler = async ({ request, locals, cookies, getClientAddress }) => {
   if (!locals.user) {
     return new Response(JSON.stringify({ error: 'Unauthorized' }), {
       status: 401,
@@ -215,9 +239,31 @@ export const PUT: RequestHandler = async ({ request, locals, cookies }) => {
     });
   }
 
-  const body = (await request.json()) as { username: string; roleToApply: string };
-  const sponsorUsername = body.username?.trim();
-  const roleToApply = body.roleToApply?.trim();
+  const userLimit = claimSponsorRateLimiter.consume(`user:${locals.user.id}`);
+  const ipLimit = claimSponsorRateLimiter.consume(`ip:${getClientAddress?.() ?? 'unknown'}`);
+  if (!userLimit.allowed || !ipLimit.allowed) {
+    const retryAfter = !userLimit.allowed
+      ? userLimit.retryAfterSeconds
+      : !ipLimit.allowed
+        ? ipLimit.retryAfterSeconds
+        : 1;
+    return new Response(JSON.stringify({ error: 'Too many requests' }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json', 'Retry-After': String(retryAfter) },
+    });
+  }
+
+  let body: { username: string; roleToApply: string };
+  try {
+    body = (await request.json()) as { username: string; roleToApply: string };
+  } catch {
+    return new Response(JSON.stringify({ error: 'Invalid JSON' }), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+  const sponsorUsername = body?.username?.trim();
+  const roleToApply = body?.roleToApply?.trim();
 
   if (!sponsorUsername || !roleToApply) {
     return new Response(

@@ -175,11 +175,10 @@ export const GET: RequestHandler = async ({ params, locals }) => {
           await updateVideo(video.id, updateData);
         }
 
-        // Return the status along with our video status
+        // Return the status along with our video status (never expose internal RunPod metadata / job_id)
         return new Response(JSON.stringify({ 
           status: mappedStatus,
           job_status: statusData.status,
-          job_data: statusData,
           is_local: false,
           final_video_url: finalVideoUrl,
           progress_percentage: video.progress_percentage,

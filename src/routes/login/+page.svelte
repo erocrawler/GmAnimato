@@ -2,16 +2,16 @@
   import { goto, invalidateAll } from '$app/navigation';
   import { _ } from 'svelte-i18n';
 
-  export let data;
+  let { data } = $props<{ data: any }>();
 
-  let username = '';
-  let password = '';
-  let error = '';
-  let loading = false;
-  let isRegister = false;
-  let passcode = '';
-  let registrationEnabled = data.registrationEnabled ?? true;
-  let registrationPasscodeRequired: boolean = (data as any).registrationPasscodeRequired ?? false;
+  let username = $state('');
+  let password = $state('');
+  let error = $state('');
+  let loading = $state(false);
+  let isRegister = $state(false);
+  let passcode = $state('');
+  const registrationEnabled = $derived(data.registrationEnabled ?? true);
+  const registrationPasscodeRequired = $derived<boolean>((data as any).registrationPasscodeRequired ?? false);
 
   async function handleSubmit(e: SubmitEvent) {
     e.preventDefault();
@@ -48,7 +48,6 @@
         return;
       }
 
-      // Success - invalidate all data and redirect to home
       await invalidateAll();
       await goto('/');
     } catch (err) {
@@ -59,13 +58,13 @@
   }
 
   function toggleMode() {
-    if (isRegister && !registrationEnabled) return; // Prevent toggling to register mode if disabled
+    if (!isRegister && !registrationEnabled) return; // Prevent toggling to register mode if disabled
     isRegister = !isRegister;
     error = '';
   }
 </script>
 
-<div class="hero min-h-screen bg-base-200">
+<div class="hero min-h-[70vh] bg-base-200 rounded-lg">
   <div class="hero-content flex-col lg:flex-row-reverse">
     <div class="text-center lg:text-left lg:ml-8">
       <div class="mb-6 flex justify-center lg:justify-start">
@@ -80,9 +79,9 @@
         {/if}
       </p>
     </div>
-    
-    <div class="card flex-shrink-0 w-full max-w-sm shadow-2xl bg-base-100">
-      <form class="card-body" on:submit={handleSubmit} class:opacity-50={isRegister && !registrationEnabled} class:pointer-events-none={isRegister && !registrationEnabled}>
+
+    <div class="card shrink-0 w-full max-w-sm shadow-2xl bg-base-100">
+      <form class="card-body" onsubmit={handleSubmit} class:opacity-50={isRegister && !registrationEnabled} class:pointer-events-none={isRegister && !registrationEnabled}>
         <div class="text-center mb-4">
           <h2 class="text-2xl font-bold">{isRegister ? $_('auth.register.title') : $_('auth.login.title')}</h2>
         </div>
@@ -163,7 +162,7 @@
           </button>
         </div>
 
-        <div class="divider">OR</div>
+        <div class="divider">{$_('auth.login.or')}</div>
 
         <div class="form-control">
           <a href="/auth/gmgard" class="btn btn-outline gap-2">
@@ -179,11 +178,11 @@
         <div class="text-center">
           {#if isRegister}
             <p class="text-sm">{$_('auth.register.hasAccount')}</p>
-            <button type="button" class="btn btn-link btn-sm" on:click={toggleMode}>{$_('auth.login.title')}</button>
+            <button type="button" class="btn btn-link btn-sm" onclick={toggleMode}>{$_('auth.login.title')}</button>
           {:else}
             {#if registrationEnabled}
               <p class="text-sm">{$_('auth.login.noAccount')}</p>
-              <button type="button" class="btn btn-link btn-sm" on:click={toggleMode}>{$_('auth.register.title')}</button>
+              <button type="button" class="btn btn-link btn-sm" onclick={toggleMode}>{$_('auth.register.title')}</button>
             {:else}
               <p class="text-sm text-gray-500">{$_('auth.login.registrationDisabled')}</p>
             {/if}

@@ -2,11 +2,16 @@
   // AI Suggestions card for the review page.
   import { _ } from "svelte-i18n";
 
-  export let entry: any;
-  export let isEditable: boolean;
-  export let analyzing: boolean;
-  export let onAnalyze: () => void;
-  export let onUsePrompt: (prompt: string) => void;
+  interface Props {
+    entry: any;
+    isEditable: boolean;
+    analyzing: boolean;
+    onAnalyze: () => void;
+    onUsePrompt: (prompt: string) => void;
+  }
+
+  let { entry, isEditable, analyzing, onAnalyze, onUsePrompt }: Props =
+    $props();
 </script>
 
 <div class="card bg-base-100 shadow-xl">
@@ -16,7 +21,7 @@
       {#if !entry.validation_metadata?.manual_recognition_done}
         <button
           class="btn btn-sm btn-outline"
-          on:click={onAnalyze}
+          onclick={onAnalyze}
           disabled={!isEditable || analyzing}
         >
           {#if analyzing}
@@ -44,7 +49,7 @@
         {#each entry.suggested_prompts as sp, i}
           <button
             class="alert alert-success py-2 cursor-pointer hover:shadow-md transition-shadow w-full text-left"
-            on:click={() => onUsePrompt(sp)}
+            onclick={() => onUsePrompt(sp)}
             disabled={!isEditable}
           >
             <span class="text-sm">{i + 1}. {sp}</span>

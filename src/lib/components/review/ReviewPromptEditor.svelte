@@ -16,21 +16,40 @@
   import { Fragment, Slice, type Node as PMNode, type Schema } from "@tiptap/pm/model";
   import { TextSelection } from "@tiptap/pm/state";
 
-  export let prompt: string = "";
-  export let isEditable: boolean = true;
-  export let videoWorkflowType: string = "";
-  export let promptRelayMode: boolean = false;
-  export let refItems: { kind: "video" | "audio" | "image"; token: string; url: string; label: string }[] = [];
-  export let referencedTokens: string[] = [];
-  export let availableRefs: { kind: "video" | "audio" | "image"; token: string; url: string; label: string }[] = [];
+  interface RefItem {
+    kind: "video" | "audio" | "image";
+    token: string;
+    url: string;
+    label: string;
+  }
+
+  interface Props {
+    prompt?: string;
+    isEditable?: boolean;
+    videoWorkflowType?: string;
+    promptRelayMode?: boolean;
+    refItems?: RefItem[];
+    referencedTokens?: string[];
+    availableRefs?: RefItem[];
+  }
+
+  let {
+    prompt = $bindable(""),
+    isEditable = true,
+    videoWorkflowType = "",
+    promptRelayMode = false,
+    refItems = [],
+    referencedTokens = [],
+    availableRefs = [],
+  }: Props = $props();
 
   const MAX_PROMPT_CHARS = 10000; // matches DB VarChar(10000)
 
   let editorEl: HTMLDivElement | undefined;
-  let editor: Editor | undefined;
+  let editor = $state<Editor | undefined>(undefined);
   // Ref picker <details> — closed programmatically after inserting a token,
   // mirroring the ref2v preset dropdown behavior.
-  let refPickerEl: HTMLDetailsElement | undefined;
+  let refPickerEl = $state<HTMLDetailsElement | undefined>(undefined);
   function closeRefPicker() {
     if (refPickerEl) refPickerEl.removeAttribute("open");
   }
@@ -121,7 +140,7 @@
       // Typing <Picture N> / <Video 1> / <Audio 1> live-converts to a badge.
       return [
         new InputRule({
-          find: /(?:<Picture|Video|Audio)\s*\d+>$/,
+          find: /<(?:Picture|Video|Audio)\s*\d+>$/,
           // The input-rules plugin shares its transaction via `state.tr` and
           // applies it when it has steps — mutate it and return nothing.
           handler: ({ state, range, match }) => {
@@ -233,12 +252,16 @@
   // Reflect external prompt changes (suggestion click, relay AI, entry sync)
   // into the editor — but only when the text actually differs, so typing
   // (which writes prompt from the editor) never fights the editor.
-  $: if (editor && !editor.isDestroyed && prompt !== editorText()) {
-    replaceEditorContent(buildFragmentFromPrompt(prompt, editor.schema), false);
-  }
+  $effect(() => {
+    if (editor && !editor.isDestroyed && prompt !== editorText()) {
+      replaceEditorContent(buildFragmentFromPrompt(prompt, editor.schema), false);
+    }
+  });
 
   // Read-only mode.
-  $: if (editor) editor.setEditable(isEditable);
+  $effect(() => {
+    if (editor && !editor.isDestroyed) editor.setEditable(isEditable);
+  });
 
   function insertRefToken(token: string) {
     if (!isEditable || !editor) return;
@@ -300,7 +323,7 @@
         <summary
           class="btn btn-sm btn-outline gap-1.5"
           aria-label={$_("review.ref2v.addReference")}
-          on:mousedown|preventDefault
+          onmousedown={(e) => e.preventDefault()}
         >
           <span class="flex items-center gap-1.5">
             <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
@@ -319,8 +342,8 @@
               <button
                 type="button"
                 class="flex items-center gap-2 text-xs font-semibold"
-                on:mousedown|preventDefault
-                on:click={() => { insertAllRefTokens(); }}
+                onmousedown={(e) => e.preventDefault()}
+                onclick={() => { insertAllRefTokens(); }}
               >
                 <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
                 {$_("review.ref2v.addAllReferences")}
@@ -333,8 +356,8 @@
               <button
                 type="button"
                 class="flex items-center gap-2 text-sm"
-                on:mousedown|preventDefault
-                on:click={() => { insertRefToken(ref.token); }}
+                onmousedown={(e) => e.preventDefault()}
+                onclick={() => { insertRefToken(ref.token); }}
               >
                 {#if referencedTokens.includes(ref.token)}
                   <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 text-success shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>

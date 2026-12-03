@@ -6,12 +6,27 @@
    */
   import { _ } from "svelte-i18n";
 
-  export let refItems: { kind: "video" | "audio" | "image"; token: string; url: string; label: string }[] = [];
-  export let isEditable: boolean = true;
-  export let onSelect: (newPrompt: string) => void = () => {};
+  interface RefItem {
+    kind: "video" | "audio" | "image";
+    token: string;
+    url: string;
+    label: string;
+  }
 
-  $: hasVideo = refItems.some((r) => r.kind === "video");
-  $: picCount = refItems.filter((r) => r.kind === "image").length;
+  interface Props {
+    refItems?: RefItem[];
+    isEditable?: boolean;
+    onSelect?: (newPrompt: string) => void;
+  }
+
+  let {
+    refItems = [],
+    isEditable = true,
+    onSelect = () => {},
+  }: Props = $props();
+
+  const hasVideo = $derived(refItems.some((r) => r.kind === "video"));
+  const picCount = $derived(refItems.filter((r) => r.kind === "image").length);
 
   // Hide entirely when there is no source video – all current presets are video-editing tasks.
   // Showing a grid of disabled buttons when no video was uploaded wastes space and confuses users.
@@ -121,9 +136,9 @@
     return false;
   }
 
-  $: usableCount = presets.filter((p) => !isDisabled(p)).length;
+  const usableCount = $derived(presets.filter((p) => !isDisabled(p)).length);
 
-  let detailsEl: HTMLDetailsElement | undefined;
+  let detailsEl = $state<HTMLDetailsElement | undefined>(undefined);
 
   function closeDropdown() {
     if (detailsEl) detailsEl.removeAttribute("open");
@@ -160,7 +175,7 @@
                 class="flex gap-2 items-start text-left py-2.5 px-2 rounded-lg hover:bg-base-300"
                 class:opacity-40={disabled}
                 disabled={disabled}
-                on:click={() => handleSelect(preset)}
+                onclick={() => handleSelect(preset)}
               >
                 <span class="text-base leading-none mt-0.5 shrink-0">{preset.icon}</span>
                 <span class="flex flex-col min-w-0 flex-1">

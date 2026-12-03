@@ -3,6 +3,25 @@ import { createVideoEntryForReview } from '$lib/videoEntryCreation';
 import { normalizeMediaRef } from '$lib/mediaPath';
 
 const MAX_REF_IMAGE_URLS = 6;
+const MAX_ADDITIONAL_OPTIONS_JSON_BYTES = 16_384;
+const ALLOWED_MODES = new Set(['i2v', 'fl2v', 'ref2v']);
+const ALLOWED_OPTION_KEYS = new Set([
+  'ref2v',
+  'ref_video_url',
+  'ref_video_name',
+  'ref_video_has_audio',
+  'ref_video_duration',
+  'ref_audio_url',
+  'ref_audio_name',
+  'ref_image_urls',
+  'ref_image_names',
+  'ref2v_aspect',
+  'ref2v_follow_duration',
+  'motion_scale',
+  'freelong_blend_strength',
+  'prompt_relay_mode',
+  'prompt_relay_segments',
+]);
 
 export const POST: RequestHandler = async ({ request, locals }) => {
   try {
@@ -15,18 +34,42 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     const rawOriginalImageUrl = body?.originalImageUrl;
     const rawLastImageUrl = body?.lastImageUrl;
     const prompt = typeof body?.prompt === 'string' ? body.prompt : undefined;
-    let additionalOptions = body?.additionalOptions && typeof body.additionalOptions === 'object' && !Array.isArray(body.additionalOptions)
-      ? { ...body.additionalOptions }
-      : undefined;
 
     const badRequest = (error: string) =>
       new Response(JSON.stringify({ error }), { status: 400, headers: { 'Content-Type': 'application/json' } });
 
+    if (typeof mode !== 'string' || !ALLOWED_MODES.has(mode)) {
+      return badRequest('invalid mode');
+    }
+
+    let additionalOptions: Record<string, any> | undefined;
+    if (body?.additionalOptions !== undefined) {
+      if (!body.additionalOptions || typeof body.additionalOptions !== 'object' || Array.isArray(body.additionalOptions)) {
+        return badRequest('additionalOptions must be an object');
+      }
+      const filtered: Record<string, any> = {};
+      for (const key of Object.keys(body.additionalOptions)) {
+        if (ALLOWED_OPTION_KEYS.has(key)) {
+          filtered[key] = body.additionalOptions[key];
+        }
+      }
+      if (JSON.stringify(filtered).length > MAX_ADDITIONAL_OPTIONS_JSON_BYTES) {
+        return badRequest('additionalOptions too large');
+      }
+      additionalOptions = filtered;
+    }
+
     // Every URL stored here is later fetched / probed by the server (analysis, kickoff, workflow build),
     // so only this site's own /media/... paths are accepted, never an arbitrary external address.
-    if (!rawOriginalImageUrl) return badRequest('missing originalImageUrl');
-    const originalImageUrl = normalizeMediaRef(rawOriginalImageUrl);
-    if (!originalImageUrl) return badRequest('originalImageUrl must be a /media/... path');
+    // For ref2v, originalImageUrl is optional (text-only or ref-media-only reuse).
+    let originalImageUrl: string | undefined;
+    if (rawOriginalImageUrl != null && rawOriginalImageUrl !== '') {
+      const safeOrig = normalizeMediaRef(rawOriginalImageUrl);
+      if (!safeOrig) return badRequest('originalImageUrl must be a /media/... path');
+      originalImageUrl = safeOrig;
+    } else if (mode !== 'ref2v') {
+      return badRequest('missing originalImageUrl');
+    }
 
     if (mode === 'fl2v' && !rawLastImageUrl) return badRequest('missing lastImageUrl for fl2v mode');
     let lastImageUrl: string | undefined;
@@ -62,7 +105,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
     // Create video entry without auto recognition (manual analysis on review page)
     const result = await createVideoEntryForReview({
       userId: locals.user.id,
-      mode,
+      mode: mode as 'i2v' | 'fl2v' | 'ref2v',
       originalImageUrl,
       lastImageUrl,
       prompt,

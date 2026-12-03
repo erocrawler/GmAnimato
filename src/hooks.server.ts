@@ -1,13 +1,37 @@
 import type { Handle } from '@sveltejs/kit';
 import { redirect } from '@sveltejs/kit';
 import { getSessionByToken, getUserById, deleteSession, deleteExpiredSessions, getAllSponsorClaims, deleteSponsorClaim, expireSponsorClaim, updateSponsorClaim, updateUser, getAdminSettings, getApiTokenByHash, touchApiToken } from '$lib/db';
-import { isAdminGatedPath } from '$lib/adminGate';
+import { isAdminGatedPath, canonicalizeGatePath } from '$lib/adminGate';
 import { isSessionExpired, verifyJWT, JWT_ENABLED, generateJWT, SESSION_COOKIE_OPTIONS } from '$lib/session';
 import { building, dev } from '$app/environment';
 import { env } from '$env/dynamic/private';
 import { gatePatRequest, jsonError, wantsJsonUnauthorized } from '$lib/patAuth';
 import { patRateLimiter } from '$lib/rateLimit';
 import { isCrossSiteFormSubmission } from '$lib/csrf';
+
+function applySecurityHeaders(response: Response, url: URL): Response {
+  const apply = (headers: Headers) => {
+    if (!headers.has('X-Content-Type-Options')) headers.set('X-Content-Type-Options', 'nosniff');
+    if (!headers.has('X-Frame-Options')) headers.set('X-Frame-Options', 'SAMEORIGIN');
+    if (!headers.has('Referrer-Policy')) headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+    if (!headers.has('Permissions-Policy')) headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (!dev && url.protocol === 'https:' && !headers.has('Strict-Transport-Security')) {
+      headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+  };
+  try {
+    apply(response.headers);
+    return response;
+  } catch {
+    const headers = new Headers(response.headers);
+    apply(headers);
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
+}
 
 /**
  * Schedule cleanup task to run at a specific time each day (3 AM server local time)
@@ -314,11 +338,13 @@ export const handle: Handle = async ({ event, resolve }) => {
     if (gate.kind === 'ok') {
       // Token requests are exempt from the form-origin check: they carry no
       // ambient credentials (see src/lib/csrf.ts for the reasoning).
+      // Strip 'admin' from PAT requests so compromised tokens cannot exercise
+      // cross-user admin overrides on allowlisted video routes.
       event.locals.user = {
         id: gate.user.id,
         username: gate.user.username,
         email: gate.user.email,
-        roles: gate.user.roles,
+        roles: (gate.user.roles ?? []).filter((r) => r.toLowerCase() !== 'admin'),
         created_at: gate.user.created_at,
         updated_at: gate.user.updated_at,
       };
@@ -328,7 +354,7 @@ export const handle: Handle = async ({ event, resolve }) => {
         prefix: gate.token.prefix,
         expires_at: gate.token.expires_at,
       };
-      return await resolve(event);
+      return applySecurityHeaders(await resolve(event), event.url);
     }
   } catch (err) {
     console.error('[PAT] validation error:', err);
@@ -487,10 +513,14 @@ export const handle: Handle = async ({ event, resolve }) => {
   // (gate uses the canonical path; the public-route check above intentionally keeps the raw one)
   if (isAdminGatedPath(pathname)) {
     if (!event.locals.user?.roles?.includes('admin')) {
+      const canonical = canonicalizeGatePath(pathname) ?? pathname;
+      if (wantsJsonUnauthorized(canonical, event.request.headers)) {
+        return applySecurityHeaders(jsonError(403, 'Forbidden', 'forbidden'), event.url);
+      }
       throw redirect(303, '/');
     }
   }
 
-  return await resolve(event);
+  return applySecurityHeaders(await resolve(event), event.url);
 };
 

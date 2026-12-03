@@ -20,6 +20,27 @@ export function isSafeMediaPath(path: unknown): path is string {
 }
 
 /**
+ * Like `isSafeMediaPath`, and when `bucket` (or `extraBuckets`) is configured,
+ * requires the first path segment after `/media/` to match an allowed bucket
+ * and at least one object-key segment to follow.
+ */
+export function isSafeBucketMediaPath(
+  path: unknown,
+  bucket?: string,
+  extraBuckets?: string
+): path is string {
+  if (!isSafeMediaPath(path)) return false;
+  const allowed = new Set(
+    [bucket, ...(extraBuckets ? extraBuckets.split(',') : [])]
+      .map((b) => (b ?? '').trim())
+      .filter(Boolean)
+  );
+  if (allowed.size === 0) return true;
+  const segments = path.slice('/media/'.length).split('/');
+  return segments.length >= 2 && allowed.has(segments[0]);
+}
+
+/**
  * Normalise a client-supplied reference to a safe `/media/...` path, or null.
  * Accepts `/media/...` directly or an absolute URL whose path is `/media/...`
  * (same normalisation the /new form applies); everything else is rejected.

@@ -3,14 +3,32 @@
   // with Use / Cancel so the user reviews before overwriting the editor.
   import { _ } from "svelte-i18n";
 
-  export let show: boolean = false;
-  export let loading: boolean = false;
-  export let error: string = "";
-  export let result: string = "";
-  export let onUse: () => void = () => {};
-  export let onCancel: () => void = () => {};
-  export let onRetry: () => void = () => {};
+  interface Props {
+    show?: boolean;
+    loading?: boolean;
+    error?: string;
+    result?: string;
+    onUse?: () => void;
+    onCancel?: () => void;
+    onRetry?: () => void;
+  }
+
+  let {
+    show = false,
+    loading = false,
+    error = "",
+    result = "",
+    onUse = () => {},
+    onCancel = () => {},
+    onRetry = () => {},
+  }: Props = $props();
 </script>
+
+<svelte:window
+  onkeydown={(e) => {
+    if (show && e.key === "Escape") onCancel();
+  }}
+/>
 
 {#if show}
   <div class="modal modal-open">
@@ -22,6 +40,11 @@
         <div class="flex items-center gap-3 py-6">
           <span class="loading loading-spinner loading-lg"></span>
           <p class="opacity-70">{$_("review.enhance.generatingHint")}</p>
+        </div>
+        <div class="modal-action">
+          <button class="btn btn-ghost" onclick={onCancel}
+            >{$_("common.cancel")}</button
+          >
         </div>
       {:else if error}
         <h3 class="font-bold text-2xl mb-4 text-error">
@@ -44,10 +67,10 @@
           <span>{error}</span>
         </div>
         <div class="modal-action">
-          <button class="btn btn-ghost" on:click={onCancel}
+          <button class="btn btn-ghost" onclick={onCancel}
             >{$_("common.cancel")}</button
           >
-          <button class="btn btn-primary" on:click={onRetry}
+          <button class="btn btn-primary" onclick={onRetry}
             >{$_("review.enhance.retry")}</button
           >
         </div>
@@ -63,17 +86,23 @@
         >{result}</pre
         >
         <div class="modal-action">
-          <button class="btn btn-ghost" on:click={onCancel}
+          <button class="btn btn-ghost" onclick={onCancel}
             >{$_("common.cancel")}</button
           >
-          <button class="btn btn-outline btn-primary" on:click={onRetry}
+          <button class="btn btn-outline btn-primary" onclick={onRetry}
             >{$_("review.enhance.regenerate")}</button
           >
-          <button class="btn btn-primary" on:click={onUse}
+          <button class="btn btn-primary" onclick={onUse}
             >{$_("review.enhance.useButton")}</button
           >
         </div>
       {/if}
     </div>
+    <button
+      type="button"
+      class="modal-backdrop"
+      aria-label={$_("common.cancel")}
+      onclick={onCancel}
+    ></button>
   </div>
 {/if}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { goto } from '$app/navigation';
+  import { goto, invalidateAll } from '$app/navigation';
   import { navigating } from '$app/stores';
   import { _ } from 'svelte-i18n';
   import type { PageData } from './$types';
@@ -82,7 +82,7 @@
       if (response.ok) {
         message = $_('admin.videos.videoUnpublished');
         setTimeout(() => message = '', 3000);
-        window.location.reload();
+        await invalidateAll();
       } else {
         const error = await response.json();
         message = $_('admin.videos.unpublishError', { values: { error: error.error || 'Failed to unpublish video' } });
@@ -106,7 +106,7 @@
       if (response.ok) {
         message = $_('admin.videos.videoDeleted');
         setTimeout(() => message = '', 3000);
-        window.location.reload();
+        await invalidateAll();
       } else {
         const error = await response.json();
         message = $_('admin.videos.unpublishError', { values: { error: error.error || 'Failed to delete video' } });
@@ -117,14 +117,14 @@
   }
 </script>
 
-<div class="container mx-auto p-6 max-w-7xl">
+<div class="max-w-7xl mx-auto">
   <div class="flex justify-between items-center mb-6">
     <h1 class="text-3xl font-bold">{$_('admin.videos.title')}</h1>
     <a href="/admin" class="btn btn-ghost">
       <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18" />
       </svg>
-      Back to Admin
+      {$_('admin.videos.backToAdmin')}
     </a>
   </div>
 
@@ -153,7 +153,7 @@
             <option value="processing">{$_('videos.status.processing')}</option>
             <option value="completed">{$_('videos.status.completed')}</option>
             <option value="failed">{$_('videos.status.failed')}</option>
-            <option value="deleted">Deleted</option>
+            <option value="deleted">{$_('videos.status.deleted')}</option>
           </select>
         </div>
 
@@ -163,7 +163,7 @@
           <label class="label" for="user-filter">
             <span class="label-text">{$_('users.username')}</span>
           </label>
-          <input id="user-filter" type="text" bind:value={userFilter} placeholder="{$_('admin.videos.filters')}" class="input input-bordered" />
+          <input id="user-filter" type="text" bind:value={userFilter} placeholder={$_('admin.videos.userFilterPlaceholder')} class="input input-bordered" />
         </div>
 
         <div class="form-control flex flex-col justify-end">

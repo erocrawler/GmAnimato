@@ -1,6 +1,7 @@
 import { json, error } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { db } from '$lib/db';
+import { jsonServerError } from '$lib/server/safe-error';
 
 export const POST: RequestHandler = async ({ locals, request }) => {
   if (!locals.user) throw error(401, 'Unauthorized');
@@ -40,7 +41,6 @@ export const POST: RequestHandler = async ({ locals, request }) => {
     }
     return json({ success: true, workflows: results });
   } catch (err: any) {
-    console.error('[bulk workflows]', err);
-    throw error(500, err?.message || 'Failed to bulk update');
+    return jsonServerError('[bulk workflows]', err);
   }
 };

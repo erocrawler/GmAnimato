@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { MAX_DURATION_SECONDS_FREE } from './mediaLimits';
+import { FfmpegLimiter } from './server/ffmpegLimiter';
 import {
   ALLOWED_VIDEO_TYPES,
   MAX_REF_VIDEO_BYTES,
@@ -10,6 +11,61 @@ import {
   MAX_VIDEO_LONG_EDGE,
   MIN_REF_VIDEO_FRAMES,
 } from './mediaLimits';
+
+const FFPROBE_TIMEOUT_MS = 60_000;
+const FFMPEG_TRANSCODE_TIMEOUT_MS = 120_000;
+const uploadFfmpegLimiter = new FfmpegLimiter(4, 24);
+const ffprobeLimiter = new FfmpegLimiter(8, 32);
+
+function spawnWithTimeout(
+  bin: string,
+  args: string[],
+  timeoutMs: number,
+  stdinBuffer?: Buffer
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let settled = false;
+    let timedOut = false;
+    const proc = spawn(bin, args);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      proc.kill('SIGKILL');
+    }, timeoutMs);
+
+    proc.stdout?.on('data', (c: Buffer) => outChunks.push(c));
+    proc.stderr?.on('data', (c: Buffer) => {
+      errChunks.push(c);
+      if (errChunks.length > 50) errChunks.splice(0, errChunks.length - 50);
+    });
+    proc.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (timedOut) {
+        reject(new Error(`${bin} timed out after ${timeoutMs}ms`));
+        return;
+      }
+      resolve({
+        code,
+        stdout: Buffer.concat(outChunks).toString(),
+        stderr: Buffer.concat(errChunks).toString(),
+      });
+    });
+    proc.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error(`Failed to spawn ${bin}: ${err.message}`));
+    });
+    if (stdinBuffer && proc.stdin) {
+      proc.stdin.on('error', () => {});
+      proc.stdin.write(stdinBuffer);
+      proc.stdin.end();
+    }
+  });
+}
 
 // --- Reference audio (ref2v standalone <Audio 1>) --------------------------
 // A single standalone ref audio conditions the generated soundtrack. It is
@@ -56,20 +112,14 @@ export function videoExtFromMime(mime: string): string {
 /** Probe whether a container has an audio stream (best-effort via ffprobe). */
 export async function hasAudioStream(inPath: string): Promise<boolean | null> {
   try {
-    const out = await new Promise<string>((resolve, reject) => {
-      const chunks: Buffer[] = [];
-      const proc = spawn('ffprobe', [
-        '-v', 'error',
-        '-select_streams', 'a',
-        '-show_entries', 'stream=index',
-        '-of', 'csv=p=0',
-        inPath,
-      ]);
-      proc.stdout.on('data', (c: Buffer) => chunks.push(c));
-      proc.on('close', () => resolve(Buffer.concat(chunks).toString()));
-      proc.on('error', reject);
-    });
-    return out.trim().length > 0;
+    const { stdout } = await ffprobeLimiter.run(() =>
+      spawnWithTimeout(
+        'ffprobe',
+        ['-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=index', '-of', 'csv=p=0', inPath],
+        FFPROBE_TIMEOUT_MS
+      )
+    );
+    return stdout.trim().length > 0;
   } catch {
     return null;
   }
@@ -78,23 +128,15 @@ export async function hasAudioStream(inPath: string): Promise<boolean | null> {
 /** Lightweight hasAudio probe from an in-memory buffer (no tmp file, no ffmpeg). */
 export async function hasAudioFromBuffer(buffer: Buffer): Promise<boolean | null> {
   try {
-    const out = await new Promise<string>((resolve, reject) => {
-      const chunks: Buffer[] = [];
-      const proc = spawn('ffprobe', [
-        '-v', 'error',
-        '-select_streams', 'a',
-        '-show_entries', 'stream=index',
-        '-of', 'csv=p=0',
-        'pipe:0',
-      ]);
-      proc.stdout.on('data', (c: Buffer) => chunks.push(c));
-      proc.on('close', () => resolve(Buffer.concat(chunks).toString()));
-      proc.on('error', reject);
-      proc.stdin.on('error', () => {});
-      proc.stdin.write(buffer);
-      proc.stdin.end();
-    });
-    return out.trim().length > 0;
+    const { stdout } = await ffprobeLimiter.run(() =>
+      spawnWithTimeout(
+        'ffprobe',
+        ['-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=index', '-of', 'csv=p=0', 'pipe:0'],
+        FFPROBE_TIMEOUT_MS,
+        buffer
+      )
+    );
+    return stdout.trim().length > 0;
   } catch {
     return null;
   }
@@ -171,15 +213,11 @@ async function resizeVideoWithFfmpeg(
       outPath,
     ];
 
-    await new Promise<void>((resolve, reject) => {
-      const errChunks: Buffer[] = [];
-      const proc = spawn('ffmpeg', args);
-      proc.stderr.on('data', (c: Buffer) => errChunks.push(c));
-      proc.on('close', (code) => {
-        if (code === 0) resolve();
-        else reject(new Error(`ffmpeg exited with code ${code}: ${Buffer.concat(errChunks).toString().slice(-500)}`));
-      });
-      proc.on('error', (err) => reject(new Error(`Failed to spawn ffmpeg: ${err.message}`)));
+    await uploadFfmpegLimiter.run(async () => {
+      const res = await spawnWithTimeout('ffmpeg', args, FFMPEG_TRANSCODE_TIMEOUT_MS);
+      if (res.code !== 0) {
+        throw new Error(`ffmpeg exited with code ${res.code}: ${res.stderr.slice(-500)}`);
+      }
     });
 
     const out = await fs.readFile(outPath);
@@ -297,23 +335,14 @@ export async function validateAndConvertVideo(
     // Even when we keep the original buffer (not smaller), expose hasAudio if we could probe it.
     return { buffer, ext, wasConverted: false, hasAudio: resized.hasAudio ?? undefined, durationSec };
   } catch (e) {
-    // A trim window was explicitly requested (browser-undecodable container
-    // like MKV, or a client clip that failed and fell back to server trim) —
-    // the whole point is to re-encode a specific window. Falling back to the
-    // original would upload an untrimmed (or undecodable) file and produce a
-    // broken entry, so surface a hard error instead.
-    const needsTrim = opts.startSec !== undefined || opts.endSec !== undefined;
-    if (needsTrim) {
-      console.error('[Video] Ref video trim/resize failed:', e);
-      return {
-        buffer,
-        ext: '',
-        wasConverted: false,
-        error: `Failed to process the reference video: ${(e as Error)?.message || String(e)}`,
-      };
-    }
-    console.warn('[Video] Ref video resize failed, using original:', e);
-    return { buffer, ext, wasConverted: false };
+    // Fail closed: never accept unvalidated/undecodable video payloads verbatim.
+    console.error('[Video] Ref video validation/transcode failed:', e);
+    return {
+      buffer,
+      ext: '',
+      wasConverted: false,
+      error: 'Failed to process the reference video',
+    };
   }
 }
 
@@ -336,15 +365,11 @@ export async function extractVideoPoster(url: string, atSeconds = 0.1): Promise<
       '-f', 'image2',
       outPath,
     ];
-    await new Promise<void>((resolve, reject) => {
-      const errChunks: Buffer[] = [];
-      const proc = spawn('ffmpeg', args);
-      proc.stderr.on('data', (c: Buffer) => errChunks.push(c));
-      proc.on('close', (code) => {
-        if (code === 0) resolve();
-        else reject(new Error(`ffmpeg exited with code ${code}: ${Buffer.concat(errChunks).toString().slice(-400)}`));
-      });
-      proc.on('error', (err) => reject(new Error(`Failed to spawn ffmpeg: ${err.message}`)));
+    await uploadFfmpegLimiter.run(async () => {
+      const res = await spawnWithTimeout('ffmpeg', args, FFPROBE_TIMEOUT_MS);
+      if (res.code !== 0) {
+        throw new Error(`ffmpeg exited with code ${res.code}: ${res.stderr.slice(-400)}`);
+      }
     });
     const out = await fs.readFile(outPath);
     return out.length > 0 ? out : null;
@@ -358,49 +383,42 @@ export async function extractVideoPoster(url: string, atSeconds = 0.1): Promise<
 
 /** Probe a video's duration (seconds) with ffprobe. Returns null on failure. */
 export async function probeVideoDuration(url: string): Promise<number | null> {
-  return new Promise((resolve) => {
-    const proc = spawn('ffprobe', [
-      '-v', 'error',
-      '-show_entries', 'format=duration',
-      '-of', 'default=noprint_wrappers=1:nokey=1',
-      url,
-    ]);
-    let out = '';
-    proc.stdout.on('data', (c: Buffer) => (out += c.toString()));
-    proc.on('close', (code) => {
-      const dur = Number.parseFloat(out.trim());
-      resolve(code === 0 && Number.isFinite(dur) && dur > 0 ? dur : null);
-    });
-    proc.on('error', () => resolve(null));
-  });
+  try {
+    const { code, stdout } = await ffprobeLimiter.run(() =>
+      spawnWithTimeout(
+        'ffprobe',
+        ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', url],
+        FFPROBE_TIMEOUT_MS
+      )
+    );
+    const dur = Number.parseFloat(stdout.trim());
+    return code === 0 && Number.isFinite(dur) && dur > 0 ? dur : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Probe a video's display dimensions (width/height) with ffprobe.
  *  Returns null on failure. Uses ffprobe directly, so it works for mp4/webm
  *  containers that probe-image-size cannot read. */
 export async function probeVideoDimensions(url: string): Promise<{ width: number; height: number } | null> {
-  return new Promise((resolve) => {
-    const proc = spawn('ffprobe', [
-      '-v', 'error',
-      '-select_streams', 'v:0',
-      '-show_entries', 'stream=width,height',
-      '-of', 'csv=p=0',
-      url,
-    ]);
-    let out = '';
-    proc.stdout.on('data', (c: Buffer) => (out += c.toString()));
-    proc.on('close', (code) => {
-      const parts = out.trim().split(',');
-      const width = Number.parseInt(parts[0], 10);
-      const height = Number.parseInt(parts[1], 10);
-      resolve(
-        code === 0 && Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0
-          ? { width, height }
-          : null
-      );
-    });
-    proc.on('error', () => resolve(null));
-  });
+  try {
+    const { code, stdout } = await ffprobeLimiter.run(() =>
+      spawnWithTimeout(
+        'ffprobe',
+        ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', url],
+        FFPROBE_TIMEOUT_MS
+      )
+    );
+    const parts = stdout.trim().split(',');
+    const width = Number.parseInt(parts[0], 10);
+    const height = Number.parseInt(parts[1], 10);
+    return code === 0 && Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0
+      ? { width, height }
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Probe a video buffer's duration by writing it to a temp file and ffprobing. */
@@ -420,16 +438,12 @@ export async function probeVideoDurationFromBuffer(buffer: Buffer, ext: string):
 /** Run ffprobe with the given args and return the parsed JSON stdout, or null
  *  when ffprobe is missing, exits non-zero, or emits unparseable output. */
 async function ffprobeJson(args: string[]): Promise<any | null> {
-  const out = await new Promise<string | null>((resolve) => {
-    const chunks: Buffer[] = [];
-    const proc = spawn('ffprobe', args);
-    proc.stdout.on('data', (c: Buffer) => chunks.push(c));
-    proc.on('close', (code) => resolve(code === 0 ? Buffer.concat(chunks).toString() : null));
-    proc.on('error', () => resolve(null));
-  });
-  if (out === null) return null;
   try {
-    return JSON.parse(out);
+    const { code, stdout } = await ffprobeLimiter.run(() =>
+      spawnWithTimeout('ffprobe', args, FFPROBE_TIMEOUT_MS)
+    );
+    if (code !== 0) return null;
+    return JSON.parse(stdout);
   } catch {
     return null;
   }
@@ -610,34 +624,34 @@ export async function extractVideoScreenshots(
       for (let i = 0; i < count; i++) timestamps.push(i);
     }
 
-    for (let i = 0; i < timestamps.length; i++) {
-      const outPath = path.join(tmpDir, `shot_${i}.jpg`);
-      try {
-        await new Promise<void>((resolve, reject) => {
-          const errChunks: Buffer[] = [];
-          const proc = spawn('ffmpeg', [
-            '-y',
-            '-ss', String(timestamps[i]),
-            '-i', url,
-            '-frames:v', '1',
-            '-vf', 'scale=480:-2',
-            '-f', 'image2',
-            '-q:v', '4',
-            outPath,
-          ]);
-          proc.stderr.on('data', (c: Buffer) => errChunks.push(c));
-          proc.on('close', (code) => {
-            if (code === 0) resolve();
-            else reject(new Error(`ffmpeg exited with code ${code}`));
-          });
-          proc.on('error', (err) => reject(err));
-        });
-        const buf = await fs.readFile(outPath);
-        if (buf.length > 0) frames.push(buf);
-      } catch (e) {
-        console.warn(`[Video] Screenshot ${i} extraction failed:`, e);
+    await uploadFfmpegLimiter.run(async () => {
+      for (let i = 0; i < timestamps.length; i++) {
+        const outPath = path.join(tmpDir, `shot_${i}.jpg`);
+        try {
+          const res = await spawnWithTimeout(
+            'ffmpeg',
+            [
+              '-y',
+              '-ss', String(timestamps[i]),
+              '-i', url,
+              '-frames:v', '1',
+              '-vf', 'scale=480:-2',
+              '-f', 'image2',
+              '-q:v', '4',
+              outPath,
+            ],
+            FFPROBE_TIMEOUT_MS
+          );
+          if (res.code !== 0) {
+            throw new Error(`ffmpeg exited with code ${res.code}`);
+          }
+          const buf = await fs.readFile(outPath);
+          if (buf.length > 0) frames.push(buf);
+        } catch (e) {
+          console.warn(`[Video] Screenshot ${i} extraction failed:`, e);
+        }
       }
-    }
+    });
     return frames;
   } catch (e) {
     console.warn('[Video] Screenshot extraction failed for', url, e);
@@ -689,23 +703,15 @@ async function convertAudioToWav(buffer: Buffer, inputExt: string): Promise<Buff
   const outPath = path.join(tmpDir, 'output.wav');
   try {
     await fs.writeFile(inPath, buffer);
-    await new Promise<void>((resolve, reject) => {
-      const errChunks: Buffer[] = [];
-      const proc = spawn('ffmpeg', [
-        '-y',
-        '-i', inPath,
-        '-vn',
-        '-ac', '2',
-        '-ar', '44100',
-        '-c:a', 'pcm_s16le',
-        outPath,
-      ]);
-      proc.stderr.on('data', (c: Buffer) => errChunks.push(c));
-      proc.on('close', (code) => {
-        if (code === 0) resolve();
-        else reject(new Error(`ffmpeg exited with code ${code}: ${Buffer.concat(errChunks).toString().slice(-400)}`));
-      });
-      proc.on('error', (err) => reject(new Error(`Failed to spawn ffmpeg: ${err.message}`)));
+    await uploadFfmpegLimiter.run(async () => {
+      const res = await spawnWithTimeout(
+        'ffmpeg',
+        ['-y', '-i', inPath, '-vn', '-ac', '2', '-ar', '44100', '-c:a', 'pcm_s16le', outPath],
+        FFMPEG_TRANSCODE_TIMEOUT_MS
+      );
+      if (res.code !== 0) {
+        throw new Error(`ffmpeg exited with code ${res.code}: ${res.stderr.slice(-400)}`);
+      }
     });
     const out = await fs.readFile(outPath);
     return out.length > 0 ? out : null;
@@ -756,6 +762,9 @@ export async function validateAndConvertReferenceAudio(buffer: Buffer, mime: str
   const wav = await convertAudioToWav(buffer, ext);
   if (wav) {
     return { buffer: wav, ext: 'wav', wasConverted: true };
+  }
+  if (duration === null) {
+    return { buffer, ext: '', wasConverted: false, error: 'Failed to validate reference audio file' };
   }
   return { buffer, ext, wasConverted: false };
 }

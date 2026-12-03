@@ -51,7 +51,7 @@ curl -sS -X POST "$BASE/api/i2v/kickoff" -H "Authorization: Bearer $ANIMATO_TOKE
   "ref2vAspect":"video"
 }'
 ```
-Success: `{"success":true,"job_id":"…","video":{…status:"in_queue"…}}`.
+Success: `{"success":true,"is_local":true,"video":{…status:"in_queue"…}}`.
 - **Required LoRAs** (`required_loras`, the speed-up LoRAs) are always applied by the server at their default weight; do not send them. `loraWeights` is only for optional LoRAs.
 - **Optional LoRAs** (`optional_loras`, mostly `wan` style/concept LoRAs tagged e.g. `nsfw`, `realistic`) change the look; the site gives only a label, `tags` and a weight range. Add one only when the user asks for that style, at its `default` weight (stay within `min..max`). `chain` `high`/`low` LoRAs come in pairs of the same name; send both halves when both are listed. When unsure, send none. H3 workflows have no optional LoRAs.
 - Use only values from the workflow's `allowed_for_user`. `videoDuration` ∈ {4,6,10,15} (15 = H3 only); ref2v with `"ref2vFollowDuration":true` accepts any integer 1–15. `videoResolution` ∈ {480p,720p}. `ref2vAspect` ∈ video,16:9,4:3,square,3:4,9:16. The seed is chosen by the server.

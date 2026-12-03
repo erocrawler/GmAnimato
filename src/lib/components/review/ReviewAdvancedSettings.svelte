@@ -19,41 +19,72 @@
     type CapabilityStep,
   } from "$lib/workflowCapabilities";
 
-  export let isEditable: boolean = true;
-  export let loadingWorkflows: boolean = false;
-  export let filteredWorkflows: Workflow[] = [];
-  export let selectedWorkflowId: string = "";
-  // The resolved workflow (null before the workflows load). Its engine +
-  // capability allowlists drive every option list below — no more hardcoded
-  // "is this MiniMax?" ternaries.
-  export let selectedWorkflow: Workflow | null = null;
-  export let promptRelayMode: boolean = false;
-  export let canUseQuality: boolean = false;
-  export let showAdvancedSettings: boolean = false;
-  export let videoWorkflowType: string = "";
-  export let iterationSteps: number = 4;
-  export let videoDuration: number = 4;
-  export let videoResolution: string = "480p";
-  export let ref2vAspect: "video" | "16:9" | "4:3" | "square" | "3:4" | "9:16" = "video";
-  export let ref2vFollowDuration: boolean = false;
-  export let refVideoDurationSec: number = 0;
-  export let motionScale: number | undefined = undefined;
-  export let freeLongBlendStrength: number | undefined = undefined;
-  export let filteredLoraPresets: LoraPreset[] = [];
-  export let loraEnabled: Record<string, boolean> = {};
-  export let loraWeights: Record<string, number> = {};
-  export let updateLoraWeight: (id: string, value: number) => void = () => {};
-  export let toggleLoraEnabled: (id: string) => void = () => {};
-  export let resetLoraWeights: () => void = () => {};
-  export let resetAdvancedSettings: () => void = () => {};
+  interface Props {
+    isEditable?: boolean;
+    loadingWorkflows?: boolean;
+    filteredWorkflows?: Workflow[];
+    selectedWorkflowId?: string;
+    // The resolved workflow (null before the workflows load). Its engine +
+    // capability allowlists drive every option list below — no more hardcoded
+    // "is this MiniMax?" ternaries.
+    selectedWorkflow?: Workflow | null;
+    promptRelayMode?: boolean;
+    canUseQuality?: boolean;
+    showAdvancedSettings?: boolean;
+    videoWorkflowType?: string;
+    iterationSteps?: number;
+    videoDuration?: number;
+    videoResolution?: string;
+    ref2vAspect?: "video" | "16:9" | "4:3" | "square" | "3:4" | "9:16";
+    ref2vFollowDuration?: boolean;
+    refVideoDurationSec?: number;
+    motionScale?: number | undefined;
+    freeLongBlendStrength?: number | undefined;
+    filteredLoraPresets?: LoraPreset[];
+    loraEnabled?: Record<string, boolean>;
+    loraWeights?: Record<string, number>;
+    updateLoraWeight?: (id: string, value: number) => void;
+    toggleLoraEnabled?: (id: string) => void;
+    resetLoraWeights?: () => void;
+    resetAdvancedSettings?: () => void;
+  }
+
+  let {
+    isEditable = true,
+    loadingWorkflows = false,
+    filteredWorkflows = [],
+    selectedWorkflowId = $bindable(""),
+    selectedWorkflow = null,
+    promptRelayMode = false,
+    canUseQuality = false,
+    showAdvancedSettings = $bindable(false),
+    videoWorkflowType = "",
+    iterationSteps = $bindable(4),
+    videoDuration = $bindable(4),
+    videoResolution = $bindable("480p"),
+    ref2vAspect = $bindable("video"),
+    ref2vFollowDuration = $bindable(false),
+    refVideoDurationSec = 0,
+    motionScale = $bindable(undefined),
+    freeLongBlendStrength = $bindable(undefined),
+    filteredLoraPresets = [],
+    loraEnabled = $bindable({}),
+    loraWeights = $bindable({}),
+    updateLoraWeight = () => {},
+    toggleLoraEnabled = () => {},
+    resetLoraWeights = () => {},
+    resetAdvancedSettings = () => {},
+  }: Props = $props();
 
   // Engine + effective capability allowlists, derived from the DB workflow
   // (falling back to the WAN defaults before the workflows have loaded).
-  $: engine = selectedWorkflow ? getWorkflowEngine(selectedWorkflow) : "wan";
-  $: isMiniMax = engine === "minimax";
-  $: caps = selectedWorkflow
-    ? getWorkflowCapabilities(selectedWorkflow)
-    : ENGINE_DEFAULT_CAPABILITIES.wan;
+  const engine = $derived(selectedWorkflow ? getWorkflowEngine(selectedWorkflow) : "wan");
+  const isMiniMax = $derived(engine === "minimax");
+  const caps = $derived(
+    selectedWorkflow
+      ? getWorkflowCapabilities(selectedWorkflow)
+      : ENGINE_DEFAULT_CAPABILITIES.wan,
+  );
 
   type IterationSteps = 4 | 6 | 8;
   type VideoDuration = 4 | 6 | 10 | 15;
@@ -66,59 +97,46 @@
     "768p": "hd768",
   };
 
-  let stepOptions: {
-    value: IterationSteps;
-    label: string;
-    description: string;
-    requiresPaid?: boolean;
-  }[] = [];
-  let resolutionOptions: {
-    value: VideoResolution;
-    label: string;
-    description: string;
-    requiresPaid?: boolean;
-  }[] = [
-    { value: "480p", label: "", description: "", requiresPaid: false },
-    { value: "720p", label: "", description: "", requiresPaid: true },
-    { value: "720p-hd", label: "", description: "", requiresPaid: true },
-    { value: "768p", label: "", description: "", requiresPaid: true },
-  ];
-
   // Iteration steps — built from the workflow's capability allowlist. WAN uses
   // 4/6 (analogous quality tiers); MiniMax H3 with the distilled lightx2v turbo
   // LoRA uses 4/8 (NFE: 4 fast/free, 8 quality/premium). Steps above the free
   // max (4) are premium — a central business rule, applied to whatever the
   // workflow allows.
-  $: stepOptions = caps.steps.map((value: CapabilityStep) => {
-    const labelKey = STEP_LABEL_KEY[value] ?? String(value);
-    const descKey =
-      isMiniMax && MINIMAX_STEP_DESC_KEY[value]
-        ? MINIMAX_STEP_DESC_KEY[value]
-        : `steps.${labelKey}`;
-    return {
-      value: value as IterationSteps,
-      label: $_(`review.iteration.${labelKey}`),
-      description: $_(`review.iteration.${descKey}`),
-      // Premium threshold is the workflow's own freeSteps (default 4). A turbo
-      // workflow that raises freeSteps to 8 makes its 8-step mode free.
-      requiresPaid: value > caps.freeSteps,
-    };
-  });
+  const stepOptions = $derived(
+    caps.steps.map((value: CapabilityStep) => {
+      const labelKey = STEP_LABEL_KEY[value] ?? String(value);
+      const descKey =
+        isMiniMax && MINIMAX_STEP_DESC_KEY[value]
+          ? MINIMAX_STEP_DESC_KEY[value]
+          : `steps.${labelKey}`;
+      return {
+        value: value as IterationSteps,
+        label: $_(`review.iteration.${labelKey}`),
+        description: $_(`review.iteration.${descKey}`),
+        // Premium threshold is the workflow's own freeSteps (default 4). A turbo
+        // workflow that raises freeSteps to 8 makes its 8-step mode free.
+        requiresPaid: value > caps.freeSteps,
+      };
+    }),
+  );
   // Default per engine (WAN 4, MiniMax 8) when the workflow allows it; otherwise
   // the cheapest allowed step so a radio is always available.
-  $: defaultIterationSteps =
+  const defaultIterationSteps = $derived(
     caps.steps.includes(ENGINE_DEFAULT_STEP[engine])
       ? ENGINE_DEFAULT_STEP[engine]
-      : (caps.steps[0] ?? 4);
+      : (caps.steps[0] ?? 4),
+  );
 
   // Model dropdown: group the workflows by engine family (Wan / MiniMax H3).
   // A single family renders as a plain list.
-  $: workflowGroups = (["wan", "minimax"] as const)
-    .map((engineKey) => ({
-      engine: engineKey,
-      items: filteredWorkflows.filter((w) => getWorkflowEngine(w) === engineKey),
-    }))
-    .filter((g) => g.items.length > 0);
+  const workflowGroups = $derived(
+    (["wan", "minimax"] as const)
+      .map((engineKey) => ({
+        engine: engineKey,
+        items: filteredWorkflows.filter((w) => getWorkflowEngine(w) === engineKey),
+      }))
+      .filter((g) => g.items.length > 0),
+  );
 
   // 768p (H3 two-stage) needs at least H3_TWO_STAGE_MIN_STEPS steps: hide it for a workflow that
   // has no such step, and block the lower steps while 768p is selected (the server rejects them).
@@ -130,21 +148,27 @@
   const isStepBlocked = (value: number, resolution: string) =>
     resolution === "768p" && value < H3_TWO_STAGE_MIN_STEPS;
 
-  $: resolutionOptions = caps.resolutions
-    .filter((value) => value !== "768p" || caps.steps.some((s) => s >= H3_TWO_STAGE_MIN_STEPS))
-    .map((value) => ({
-      value,
-      label: $_(`review.resolution.${RESOLUTION_I18N[value]}`),
-      description: $_(`review.resolution.${RESOLUTION_I18N[value]}Desc`),
-      requiresPaid: value !== "480p",
-    }));
+  const resolutionOptions = $derived(
+    caps.resolutions
+      .filter((value) => value !== "768p" || caps.steps.some((s) => s >= H3_TWO_STAGE_MIN_STEPS))
+      .map((value) => ({
+        value,
+        label: $_(`review.resolution.${RESOLUTION_I18N[value]}`),
+        description: $_(`review.resolution.${RESOLUTION_I18N[value]}Desc`),
+        requiresPaid: value !== "480p",
+      })),
+  );
 
-  $: visibleStepOptions = canUseQuality
-    ? stepOptions
-    : stepOptions.filter((o) => !o.requiresPaid);
-  $: visibleResolutionOptions = canUseQuality
-    ? resolutionOptions
-    : resolutionOptions.filter((o) => !o.requiresPaid);
+  const visibleStepOptions = $derived(
+    canUseQuality
+      ? stepOptions
+      : stepOptions.filter((o) => !o.requiresPaid),
+  );
+  const visibleResolutionOptions = $derived(
+    canUseQuality
+      ? resolutionOptions
+      : resolutionOptions.filter((o) => !o.requiresPaid),
+  );
 
   // Frame counts: WAN uses fixed 4n+1 counts; MiniMax H3 derives frames on the
   // worker via ComfyMathExpression at 24fps:
@@ -181,10 +205,10 @@
   // premium-only. For ref2v with a known reference length, a "Follow video
   // duration" radio is prepended (value FOLLOW_DURATION). Free tier caps output
   // at 6s, so the follow option reflects the capped value.
-  $: followMaxSec = maxAllowedDurationSeconds(canUseQuality);
-  $: followDurationSec = Math.min(followMaxSec, refVideoDurationSec);
-  $: followDurationCapped = refVideoDurationSec > followMaxSec;
-  $: durationOptions = ((): DurationOption[] => {
+  const followMaxSec = $derived(maxAllowedDurationSeconds(canUseQuality));
+  const followDurationSec = $derived(Math.min(followMaxSec, refVideoDurationSec));
+  const followDurationCapped = $derived(refVideoDurationSec > followMaxSec);
+  const durationOptions = $derived.by((): DurationOption[] => {
     const opts: DurationOption[] = [];
     if (videoWorkflowType === "ref2v" && refVideoDurationSec > 0) {
       opts.push({
@@ -237,17 +261,28 @@
       }
     }
     return opts;
-  })();
+  });
 
   // Effective selected value for display: FOLLOW_DURATION when follow is on
   // (and there's a video to follow — the pref can be remembered from an earlier
   // job that had a ref video, but the current entry may have none).
-  $: selectedDurationValue =
+  const selectedDurationValue = $derived(
     ref2vFollowDuration && refVideoDurationSec > 0
       ? FOLLOW_DURATION
-      : videoDuration;
-  $: currentDurationOption = durationOptions.find(
-    (o) => o.value === selectedDurationValue,
+      : videoDuration,
+  );
+  const currentDurationOption = $derived(
+    durationOptions.find((o) => o.value === selectedDurationValue),
+  );
+  const selectedWorkflowName = $derived(
+    selectedWorkflow?.name ??
+      filteredWorkflows.find((w) => w.id === selectedWorkflowId)?.name ??
+      "",
+  );
+  const activeLoraCount = $derived(
+    filteredLoraPresets.filter(
+      (l) => l.isConfigurable === false || Boolean(loraEnabled[l.id]),
+    ).length,
   );
 
   function setVideoDuration(value: number) {
@@ -264,83 +299,109 @@
   // as duration. At first render the workflow isn't resolved, so caps/engine
   // are the WAN ones; a MiniMax 8-step entry would be wrongly snapped to 4,
   // then re-snapped to the WAN-default 4→8 after resolution.
-  $: if (
-    selectedWorkflowId &&
-    !stepOptions.some((o) => o.value === iterationSteps)
-  )
-    iterationSteps = defaultIterationSteps as IterationSteps;
+  $effect(() => {
+    if (
+      selectedWorkflowId &&
+      !stepOptions.some((o) => o.value === iterationSteps)
+    ) {
+      iterationSteps = defaultIterationSteps as IterationSteps;
+    }
+  });
   // Free tier: snap to the best step the workflow gives free users (the largest
   // allowed step ≤ the workflow's freeSteps). A workflow with no free step (e.g.
   // steps:[8] with the default freeSteps 4) is premium-only — leave the value so
   // the kickoff gate produces a clear "advanced features" error.
-  $: if (!canUseQuality) {
-    const bestFree = caps.steps
-      .filter((s) => s <= caps.freeSteps)
-      .sort((a, b) => b - a)[0];
-    if (bestFree !== undefined && iterationSteps > bestFree) {
-      iterationSteps = bestFree;
+  $effect(() => {
+    if (!canUseQuality) {
+      const bestFree = caps.steps
+        .filter((s) => s <= caps.freeSteps)
+        .sort((a, b) => b - a)[0];
+      if (bestFree !== undefined && iterationSteps > bestFree) {
+        iterationSteps = bestFree;
+      }
     }
-  }
+  });
 
-  $: if (!canUseQuality && videoResolution !== "480p") videoResolution = "480p";
+  $effect(() => {
+    if (!canUseQuality && videoResolution !== "480p") {
+      videoResolution = "480p";
+    }
+  });
 
   // Selecting 768p with a step below the minimum: move to the smallest allowed step that is enough.
-  $: if (videoResolution === "768p" && iterationSteps < H3_TWO_STAGE_MIN_STEPS) {
-    const next = caps.steps
-      .filter((s) => s >= H3_TWO_STAGE_MIN_STEPS)
-      .sort((a, b) => a - b)[0];
-    if (next !== undefined) iterationSteps = next as IterationSteps;
-  }
+  $effect(() => {
+    if (videoResolution === "768p" && iterationSteps < H3_TWO_STAGE_MIN_STEPS) {
+      const next = caps.steps
+        .filter((s) => s >= H3_TWO_STAGE_MIN_STEPS)
+        .sort((a, b) => a - b)[0];
+      if (next !== undefined) iterationSteps = next as IterationSteps;
+    }
+  });
 
   // Free tier: durations above 6s are advanced features — snap down to 6s when
   // the workflow allows it so a radio is always checked. Premium-only durations
   // (workflow that excludes ≤6s) are left for kickoff to gate.
-  $: if (
-    !canUseQuality &&
-    videoDuration > FREE_DURATION_MAX &&
-    caps.durations.includes(FREE_DURATION_MAX)
-  )
-    videoDuration = FREE_DURATION_MAX;
+  $effect(() => {
+    if (
+      !canUseQuality &&
+      videoDuration > FREE_DURATION_MAX &&
+      caps.durations.includes(FREE_DURATION_MAX)
+    ) {
+      videoDuration = FREE_DURATION_MAX;
+    }
+  });
 
   // Follow-duration is meaningless without a ref video (the pref is remembered
   // globally and may outlive the entry that set it). Snap it off so it never
   // leaves the duration radios in an empty state or sends a stale
   // ref2v_follow_duration flag to kickoff.
-  $: if (ref2vFollowDuration && refVideoDurationSec <= 0) ref2vFollowDuration = false;
+  $effect(() => {
+    if (ref2vFollowDuration && refVideoDurationSec <= 0) {
+      ref2vFollowDuration = false;
+    }
+  });
 
   // Keep the current value a real option: after the workflow resolves (or the
   // tier/relay gating drops a previously-valid option, e.g. WAN 10s outside
   // relay mode), snap to the nearest still-allowed numeric preset. Guarded on
   // selectedWorkflowId for the same init-window race as above.
-  $: if (
-    selectedWorkflowId &&
-    !ref2vFollowDuration &&
-    videoDuration > 0 &&
-    !durationOptions.some((o) => o.value === videoDuration)
-  ) {
-    const numeric = durationOptions.filter(
-      (o) => o.value !== FOLLOW_DURATION,
-    ) as { value: number; requiresPaid: boolean }[];
-    if (numeric.length > 0) {
-      const nearest = numeric.reduce((best, o) =>
-        Math.abs(o.value - videoDuration) < Math.abs(best.value - videoDuration) ? o : best,
-      );
-      videoDuration = nearest.value as VideoDuration;
+  $effect(() => {
+    if (
+      selectedWorkflowId &&
+      !ref2vFollowDuration &&
+      videoDuration > 0 &&
+      !durationOptions.some((o) => o.value === videoDuration)
+    ) {
+      const numeric = durationOptions.filter(
+        (o) => o.value !== FOLLOW_DURATION,
+      ) as { value: number; requiresPaid: boolean }[];
+      if (numeric.length > 0) {
+        const nearest = numeric.reduce((best, o) =>
+          Math.abs(o.value - videoDuration) < Math.abs(best.value - videoDuration) ? o : best,
+        );
+        videoDuration = nearest.value as VideoDuration;
+      }
     }
-  }
+  });
 </script>
 
 <div class="collapse collapse-arrow bg-base-200">
   <input type="checkbox" bind:checked={showAdvancedSettings} />
-  <div class="collapse-title text-lg font-medium">
+  <div class="collapse-title flex flex-wrap items-center justify-between gap-2 text-lg font-medium pr-10">
     <span>{$_("review.advancedSettings")}</span>
+    <span class="text-xs font-normal opacity-65 flex flex-wrap items-center gap-1.5">
+      {#if selectedWorkflowName}<span>{selectedWorkflowName}</span><span>·</span>{/if}
+      {#if !promptRelayMode && currentDurationOption}<span>{currentDurationOption.label}</span><span>·</span>{/if}
+      <span>{videoResolution}</span>
+      {#if activeLoraCount > 0}<span>· {activeLoraCount} LoRA</span>{/if}
+    </span>
   </div>
   <div class="collapse-content">
     {#if showAdvancedSettings}
       <div class="flex justify-end mb-4">
         <button
           class="btn btn-ghost btn-sm"
-          on:click={resetAdvancedSettings}
+          onclick={resetAdvancedSettings}
           disabled={!isEditable}
         >
           {$_("review.resetAll")}
@@ -404,7 +465,7 @@
                 name="iteration-steps"
                 value={option.value}
                 checked={iterationSteps === option.value}
-                on:change={() => (iterationSteps = option.value)}
+                onchange={() => (iterationSteps = option.value)}
                 disabled={!isEditable || isStepBlocked(option.value, videoResolution)}
               />
               <div>
@@ -438,7 +499,7 @@
                 name="video-duration"
                 value={option.value}
                 checked={selectedDurationValue === option.value}
-                on:change={() => setVideoDuration(option.value as number)}
+                onchange={() => setVideoDuration(option.value as number)}
                 disabled={!isEditable}
               />
               <div>
@@ -473,7 +534,7 @@
                 name="ref2v-aspect"
                 value={value}
                 checked={ref2vAspect === value}
-                on:change={() => (ref2vAspect = value)}
+                onchange={() => (ref2vAspect = value)}
                 disabled={!isEditable}
               />
               <span>{$_(`review.ref2v.aspect.${value}`)}</span>
@@ -504,7 +565,7 @@
               name="video-resolution"
               value={option.value}
               checked={videoResolution === option.value}
-              on:change={() => (videoResolution = option.value)}
+              onchange={() => (videoResolution = option.value)}
               disabled={!isEditable}
             />
             <div>
@@ -521,7 +582,7 @@
       <h3 class="font-semibold">{$_("review.loraWeights")}</h3>
       <button
         class="btn btn-ghost btn-sm"
-        on:click={resetLoraWeights}
+        onclick={resetLoraWeights}
         disabled={!isEditable}>{$_("review.reset")}</button
       >
     </div>
@@ -540,7 +601,7 @@
                     type="checkbox"
                     class="toggle toggle-primary toggle-xs"
                     checked={loraEnabled[lora.id]}
-                    on:change={() => toggleLoraEnabled(lora.id)}
+                    onchange={() => toggleLoraEnabled(lora.id)}
                     disabled={!isEditable}
                   />
                   <span class="text-xs select-none"
@@ -561,7 +622,7 @@
                 max={lora.max ?? 1.5}
                 step={lora.step ?? 0.05}
                 value={loraWeights[lora.id] ?? lora.default}
-                on:input={(event) =>
+                oninput={(event) =>
                   updateLoraWeight(lora.id, +event.currentTarget.value)}
                 disabled={!isEditable ||
                   (lora.isConfigurable !== false && !loraEnabled[lora.id])}
@@ -598,7 +659,7 @@
                 type="checkbox"
                 class="toggle toggle-primary toggle-xs"
                 checked={motionScale !== undefined}
-                on:change={() =>
+                onchange={() =>
                   (motionScale =
                     motionScale === undefined ? 1.0 : undefined)}
                 disabled={!isEditable}
@@ -623,7 +684,7 @@
                 max={2.0}
                 step={0.1}
                 value={motionScale}
-                on:input={(event) =>
+                oninput={(event) =>
                   (motionScale = +event.currentTarget.value)}
                 disabled={!isEditable}
                 class="range range-xs range-primary"
@@ -651,7 +712,7 @@
                 type="checkbox"
                 class="toggle toggle-primary toggle-xs"
                 checked={freeLongBlendStrength !== undefined}
-                on:change={() =>
+                onchange={() =>
                   (freeLongBlendStrength =
                     freeLongBlendStrength === undefined ? 0.8 : undefined)}
                 disabled={!isEditable}
@@ -676,7 +737,7 @@
                 max={1}
                 step={0.05}
                 value={freeLongBlendStrength}
-                on:input={(event) =>
+                oninput={(event) =>
                   (freeLongBlendStrength = +event.currentTarget.value)}
                 disabled={!isEditable}
                 class="range range-xs range-primary"
