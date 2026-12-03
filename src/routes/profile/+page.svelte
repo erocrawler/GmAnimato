@@ -4,10 +4,9 @@
   
   let { data }: { data: PageData } = $props();
   
-  let user = $state<any>(null);
-  $effect(() => {
-    user = data.user;
-  });
+  // $derived is writable in Svelte 5.25+ (local assignments after save override it until data changes);
+  // unlike $state + $effect it has a value during SSR and the first render.
+  let user = $derived<any>(data.user);
   let isGmGardUser = $derived(user?.roles?.includes('gmgard-user'));
   let sponsorUrl = $derived(data.sponsorUrl);
   
