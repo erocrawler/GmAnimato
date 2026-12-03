@@ -185,6 +185,31 @@ describe('gatePatRequest', () => {
   });
 });
 
+describe('gatePatRequest heavy bucket vs path spelling', () => {
+  // The allowlist matches the canonical path, so the heavy (10/min) bucket must be chosen from the
+  // same canonical path - otherwise an alternate spelling of kickoff/uploads gets the 60/min bucket.
+  const variants = [
+    '/api/i2v/kickoff/',
+    '/api/i2v//kickoff',
+    '/api/i2v/%6bickoff',
+    '/api/uploads%2F',
+    '/api/%75ploads',
+  ];
+  for (const pathname of variants) {
+    it(`counts ${pathname} in the heavy bucket`, async () => {
+      const s = makeStore();
+      s.addUser('u1', 'alice');
+      const { raw } = await s.issueToken('u1');
+      const limiter = new TokenRateLimiter();
+      const call = () => gatePatRequest({ authorization: `Bearer ${raw}`, method: 'POST', pathname }, s.deps, limiter);
+      for (let i = 0; i < 10; i++) expect((await call()).kind).toBe('ok');
+      const over = await call();
+      expect(over.kind).toBe('reject');
+      if (over.kind === 'reject') expect(over.response.status).toBe(429);
+    });
+  }
+});
+
 describe('wantsJsonUnauthorized', () => {
   it('answers programmatic /api clients with 401 JSON, leaves browsers alone', () => {
     expect(wantsJsonUnauthorized('/api/quota', new Headers({ authorization: 'Bearer x' }))).toBe(true);

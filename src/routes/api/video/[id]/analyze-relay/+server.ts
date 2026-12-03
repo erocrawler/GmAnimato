@@ -1,10 +1,11 @@
 import type { RequestHandler } from '@sveltejs/kit';
-import { getVideoById, updateVideo } from '$lib/db';
+import { getAdminSettings, getVideoById, updateVideo } from '$lib/db';
 import { generatePromptRelaySegments } from '$lib/imageRecognition';
 import { toOriginalUrl } from '$lib/serverImageUrl';
 import { jsonServerError } from '$lib/server/safe-error';
 import { normalizeLocale } from '$lib/locale';
 import { aiActionRateLimiter } from '$lib/rateLimit';
+import { maxRelayFrames, userHasAdvancedFeatures } from '$lib/submissionGate';
 
 export const POST: RequestHandler = async ({ params, request, locals }) => {
   try {
@@ -47,6 +48,16 @@ export const POST: RequestHandler = async ({ params, request, locals }) => {
       });
     }
 
+    // Only pre-submission entries may have their relay plan rewritten: once kickoff has
+    // passed the tier/quota gates, the stored segments decide the render length, so a late
+    // write here would bypass those gates (same rule as /api/video/update for prompts).
+    if (video.status !== 'uploaded') {
+      return new Response(JSON.stringify({ error: 'entry not editable', errorCode: 'not_editable' }), {
+        status: 409,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
     const body = await request.json().catch(() => ({}));
     const totalFramesRaw = Number(body?.totalFrames);
     // Accept any 4n+1 value between 81 and 177; default to 81
@@ -54,6 +65,16 @@ export const POST: RequestHandler = async ({ params, request, locals }) => {
       ? totalFramesRaw
       : 81;
     const locale = normalizeLocale(body?.locale);
+
+    // Same per-tier cap that kickoff enforces on the relay total (free 121 / advanced 177).
+    const settings = await getAdminSettings();
+    const maxFrames = maxRelayFrames(userHasAdvancedFeatures(locals.user.roles, settings));
+    if (totalFrames > maxFrames) {
+      return new Response(
+        JSON.stringify({ error: `Total relay frames (${totalFrames}) exceeds the maximum of ${maxFrames} for your account tier.` }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
 
     const imageUrl = toOriginalUrl(video.original_image_url);
     const lastImageUrl = video.last_image_url ? toOriginalUrl(video.last_image_url) : undefined;

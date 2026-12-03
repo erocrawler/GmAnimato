@@ -108,7 +108,7 @@ export async function gatePatRequest(
     };
   }
 
-  const limit = limiter.check(auth.token.id, isHeavyTokenRoute(input.method, input.pathname));
+  const limit = limiter.check(auth.token.id, isHeavyTokenRoute(input.method, canonicalPath));
   if (!limit.allowed) {
     return {
       kind: 'reject',
